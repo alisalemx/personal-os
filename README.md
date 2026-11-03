@@ -13,7 +13,8 @@ your Mac for Obsidian and Claude Code.
   note. Claude reads them through the server, and the Mac copies them into Claude Code
   and Codex.
 - **Guides Claude loads when a kind of work comes up.** You write your own. The starter
-  only has one that explains how a guide is laid out.
+  has two: one that explains how a guide is laid out, and one for moving memories over
+  from Claude's memory.
 - **Search by meaning and keyword,** with work and personal notes kept apart.
 - **Full history.** Every change is a commit, and Claude can undo one.
 - **Protection against planted instructions.** A change to your instructions or the
@@ -37,7 +38,8 @@ one.
 You need a Mac, a GitHub account, and a Cloudflare account. The steps suit Claude Code
 well: open this folder in it and ask it to set things up.
 
-1. Make your own copy of this repo on GitHub (Use this template), and clone it.
+1. Make your own copy of this repo on GitHub (Use this template, or fork it), and clone
+   it.
 2. Let git sign in to GitHub. GitHub doesn't accept your account password for git, so
    the GitHub CLI signs in through the browser once and hands git a token:
 

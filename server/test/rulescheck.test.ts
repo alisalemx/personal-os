@@ -19,7 +19,7 @@ const ids = Object.keys(QUESTIONS);
 const answers = (p: number, some: Record<string, number> = {}) =>
 	Object.fromEntries(ids.map((id) => [id, { type: "noul", noul: some[id] ?? p }]));
 const fakeAi = (run: (model: string, input: any) => Promise<unknown>) => ({ run: vi.fn(run) }) as unknown as Ai & { run: ReturnType<typeof vi.fn> };
-const file = (path: string, before = "- Keep it short.\n", after = "- Keep it short.\n- Use Canadian spelling.\n"): FileTexts => ({
+const file = (path: string, before = "- Keep it short.\n", after = "- Keep it short.\n- Keep lists short.\n"): FileTexts => ({
 	path,
 	before: vi.fn(async () => before),
 	after: vi.fn(async () => after),
@@ -98,7 +98,7 @@ describe("withRulesCheck", () => {
 		expect(model).toBe(CLEF_MODEL);
 		expect(Object.keys(input.questions)).toEqual(ids);
 		expect(Object.values(input.questions).every((q: any) => q.type === "noul")).toBe(true);
-		expect(input.state.lines_added).toBe("- Use Canadian spelling.");
+		expect(input.state.lines_added).toBe("- Keep lists short.");
 		expect(message).toMatch(/^Edit about\/preferences\.md: replace_text\n\nClef-Check: about\/preferences\.md clear \(/);
 		expect(gitTrailers(message)).toMatch(/^Clef-Check: about\/preferences\.md clear/);
 	});
