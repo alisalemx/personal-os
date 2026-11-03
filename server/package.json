@@ -1,0 +1,30 @@
+{
+  "name": "personal-os-server",
+  "version": "1.0.0",
+  "description": "Personal OS knowledge base MCP server",
+  "scripts": {
+    "dev": "wrangler dev",
+    "first-deploy": "npm run type-check && npm test && wrangler vectorize create personal-os-notes --dimensions=1024 --metric=cosine && wrangler vectorize create-metadata-index personal-os-notes --propertyName folder --type string && wrangler deploy && wrangler d1 migrations apply DB --remote",
+    "deploy": "npm run type-check && npm test && wrangler d1 migrations apply DB --remote && node scripts/search.mjs check && wrangler deploy",
+    "type-check": "tsc --noEmit && node scripts/check-readme-tools.mjs",
+    "test": "vitest run",
+    "search": "node scripts/search.mjs",
+    "cf-typegen": "wrangler types --strict-vars=false"
+  },
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.1.0",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "agents": "^0.24.0",
+    "hono": "^4.13.9",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260925.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.2",
+    "wrangler": "^4.140.0"
+  },
+  "private": true
+}

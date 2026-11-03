@@ -1,0 +1,7 @@
+# The owner's notes, a separate private repo.
+kb/
+
+# This Mac's settings, written by setup.sh.
+personal-os.config
+
+.DS_Store

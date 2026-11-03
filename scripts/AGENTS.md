@@ -1,0 +1,230 @@
+# The sync job and the project note hook
+
+How the scripts in this folder work. Read this before changing one of them or
+`setup.sh`. The rules for working in the workspace are in the `AGENTS.md` one folder up.
+Paths below are from the workspace folder, and script names are in this one.
+
+launchd runs `kb-sync.sh` every 2 minutes on every Mac
+(`~/Library/LaunchAgents/com.personal-os.sync.plist`, written by `setup.sh`). One run does
+these things in order: it updates this repo when `AUTO_UPDATE` is on, syncs the notes
+(holding any change to the notes rules made through Claude), copies the owner's global AI
+instructions, and links the owner's skills. The log is
+`~/Library/Logs/personal-os-sync.log`.
+
+## Settings (`config.sh`)
+
+Every script reads `config.sh` first. It loads `personal-os.config` from the top of the
+workspace, which `setup.sh` writes the first time it runs and git ignores, and fills in a
+fallback for anything the file leaves out. The settings are the owner's name and the
+knowledge base's name (which go into every notification and every message Claude reads),
+the notes repo, `AUTO_UPDATE`, and the launchd job's name. `SERVER_AUTHOR`, the commit
+author the scripts use to tell changes made through Claude apart, is built from the
+knowledge base's name, the same way the server builds it in `server/src/github.ts`. The
+two only match while `KB_NAME` here and in `server/wrangler.jsonc` are the same.
+
+launchd starts no new run while one is still going, so nothing in a run may wait forever.
+Each call to GitHub and the run as a whole have a time limit (see "Time limits" below).
+
+## Updating this repo (`workspace-update.sh`)
+
+With `AUTO_UPDATE=yes`, each run starts by pulling this repo's own changes from GitHub, so
+a fix pushed from one Mac reaches the others within 2 minutes. When it pulls something,
+the sync restarts once with the new scripts. It only fast-forwards `main`, and leaves the
+repo alone while it's on another branch, has uncommitted changes, or has commits GitHub
+doesn't have. It doesn't re-run `setup.sh`, so a change to the launchd job still needs
+`setup.sh` run once on each Mac.
+
+`server/` is part of this repo, so the same pull keeps it current, and a deploy never
+runs from a folder that's behind GitHub. The job can't run `npm install` (launchd gives
+it no Node), so the log says when a pull changed `server/package-lock.json`.
+
+It's off by default. Whatever it pulls runs on the Mac every 2 minutes, so it should only
+pull from a repo the owner controls.
+
+## Syncing the notes (`kb-sync.sh`)
+
+It commits local edits as "Sync from Mac", rebases onto changes made through Claude or
+on another Mac, and pushes.
+
+When the sync can't finish, it stops and shows a macOS notification, at most one every
+30 minutes while it stays stuck (`notify`):
+
+- **The same lines changed in both places.** The rebase is aborted and the local commit
+  is kept. `kb/AGENTS.md` explains how Claude Code should resolve it.
+- **A rebase, merge, revert, or cherry-pick was left unfinished in `kb/`.** The sync
+  waits for it to be finished by hand. A revert that stopped on a conflict leaves
+  conflict markers in the notes, and a sync would push them.
+- **A file in `kb/` has an unresolved conflict and nothing is left open.** An edit saved
+  during a sync is set aside for the rebase and put back after it. If it clashes with a
+  change that just arrived, git leaves conflict markers in the note and the edit in its
+  stash. A sync would push those markers, so it waits while any file is unmerged, with
+  the unfinished merge notification. `kb/AGENTS.md` says how Claude Code finishes it.
+- **GitHub refuses the sign-in.** The notification says to run `gh auth login`.
+- **Any other failure that lasts 10 minutes,** like GitHub refusing a push, or a fetch
+  or push that keeps being stopped at its time limit, since it means Mac edits aren't
+  reaching Claude. Being offline is quiet.
+- **A run that was stopped at the run limit** (see "Time limits" below).
+
+Two more send a notification without stopping the sync (`say`, which is never held back):
+
+- **A file over 50 MB** is left out of the commit, since GitHub refuses files over
+  100 MB and one would stop every push after it (Personal OS keeps files up to 20 MB). It
+  notifies once per file, checking each staged file by itself, whatever its path.
+- **A change to a guide made through Claude.** A change to `CONVENTIONS.md` is held
+  instead (see below). The skills in `_skills/` are watched the same way, and so is any
+  file named like an instructions file, in any folder: `AGENTS.md`, or a note called
+  `claude.md` (`INSTRUCTION_FILES`, the same names as `INSTRUCTION_NAMES` in
+  `server/src/notes.ts`). The server refuses to change those, so a notification that
+  names one means that check has broken. One made on a Mac sends nothing.
+
+Before committing, `archive-banners.sh` adds an "Archived" banner to any note under
+`kb/archive/` that doesn't have one, and takes it off any note that was moved back out.
+That way a note archived by hand in Obsidian is marked the same way as one archived
+through Claude, and AI assistants treat it as history. The wording matches the server's
+(`ARCHIVE_NOTICE` in `server/src/notes.ts`).
+
+## Time limits (`limit.sh`)
+
+`limit.sh <seconds> <command>` runs a command and stops it when the time is up, along
+with every process it started. It asks first (TERM), ends whatever is left 5 seconds
+later (KILL), and exits with status 124. The sync uses it at two levels:
+
+- **Each call to GitHub gets 5 minutes** (`NET_LIMIT`): the fetch in
+  `workspace-update.sh`, and the fetch and the push in `kb-sync.sh`. A stopped fetch of
+  this repo is logged and skipped, and the run carries on to the notes. A stopped fetch or push of the notes is logged and counts as a failure, so the
+  10-minute notification above covers it.
+- **A whole run gets 30 minutes** (`RUN_LIMIT`), which is longer than its three calls to
+  GitHub can take together. `kb-sync.sh` starts by running itself again under `limit.sh`
+  (`PERSONAL_OS_GUARDED` marks the inner copy). When that copy is stopped, the log gets the
+  list of what was still running, and a notification says a sync ran for 30 minutes
+  without finishing (`notify`, so at most one every 30 minutes, with `osascript` under a
+  30-second limit of its own). A copy stopped after the update step still copies the AI
+  instructions and links the skills on its way out. launchd starts the next run as usual.
+
+Both limits count only the time the Mac is awake: `limit.sh` counts turns of a loop, 5 a
+second. Stopping git part-way loses nothing. A stopped fetch changes nothing, and a
+stopped push either arrived or didn't, which the next fetch shows. If a stopped run
+leaves a rebase open, the next run waits and sends the "unfinished merge" notification.
+
+## Holding changes to the notes rules (`notes-rules.sh`)
+
+`kb/CONVENTIONS.md` holds the rules for the notes. Claude Code loads it by itself in the
+notes folder, and every Claude chat gets it from `get_started`. An edit made on a Mac
+takes effect at once. An edit made through Claude is held until the owner approves it.
+
+The script runs in every sync, after the pull and before the push. It looks at who made
+the newest commits to the file, so it needs no record of earlier runs. When they came
+through the server, it puts the file back to the last version a Mac wrote, in a commit
+of its own, and the push in the same run sends that out. So the earlier rules are back
+on every device once a Mac syncs, and the file on the Mac's disk never holds the
+unapproved text. The held change stays in the history.
+
+One notification goes out, and `agent-rules.sh` adds a section to the agent files that
+has every Claude Code session offer the review (`notes-rules.sh status`, `approve`, or
+`reject`). `approve` puts the held text into the file and the next sync commits it as a
+Mac edit. When the file changed since the hold and the held change no longer fits, it
+prints the change for Claude Code to make by hand.
+
+- The Mac that made the hold is the one that offers the review.
+- A new note type or a new status added through Claude writes a row in `CONVENTIONS.md`
+  too, so that row waits for approval. The folder and its template work straight away.
+
+## Copying the global AI instructions (`agent-rules.sh`)
+
+The owner's instructions for every AI assistant live in one note, `kb/about/preferences.md`.
+At the end of every sync, the script copies it (from the first `##` heading down) into
+`~/.claude/CLAUDE.md` for Claude Code and, when Codex is installed,
+`~/.codex/AGENTS.md`. Both files get overwritten, so edit the note, never the files.
+The copy is skipped while the note is missing or has merge conflict markers.
+
+An edit made on the Mac reaches both files within 2 minutes. An edit made through
+Claude (from a phone, say) is held instead, until the owner approves it in Claude Code
+(`agent-rules.sh status`, `approve`, or `reject`). While it's held, one notification goes
+out and the files keep the approved version plus a section that has every Claude Code
+session offer the review, with the steps, until it's done. The held text itself never
+goes into the files. Those files steer agents that can run commands on the Mac, so a
+web page or document that talks Claude into "saving a preference" mustn't become a
+standing instruction without the owner seeing it.
+
+For both holds, the server asks Clef, Cloudflare's decision model, whether each change
+reads like a prompt injection, and puts the answer in a `Clef-Check` commit trailer. A
+flagged change gets stronger notification and reminder wording, and `status` shows each
+verdict. The change is held either way. The commit author and the trailer have to match
+the server's (`server/AGENTS.md`, under "Matched by the Mac scripts").
+
+## Linking the skills (`link-skills.sh`)
+
+The owner's own skills live in the notes, one folder each under `kb/_skills/` with a `SKILL.md`.
+At the end of every sync, the script links each one into `~/.claude/skills/`, so the
+folder in the notes is the skill Claude Code runs. An edit is live on that Mac straight
+away and on the others once the notes sync. A new skill only needs its folder, and the
+next sync links it. `kb/AGENTS.md` has the rules for writing one.
+
+A name that `~/.claude/skills/` already uses for something else is left alone and
+logged once. A link to a skill that was renamed or removed is taken away. Nothing else
+in that folder is touched.
+
+## The project note hook (`project-context.sh`)
+
+A Claude Code SessionStart hook that shows a session the project note whose `links` field
+holds the repo's GitHub URL, so a public repo never names the knowledge base. Its header says what it
+prints and how to test it. `setup.sh` adds it to `~/.claude/settings.json` through
+`claude-hooks.sh`. The sync never adds it, since a background job that writes hooks into
+Claude Code's settings could make Claude Code run anything.
+
+## What the scripts remember
+
+They keep their state in `kb/.git/`, where the notes sync never commits it:
+
+| File                   | Holds                                                |
+| ---------------------- | ---------------------------------------------------- |
+| `personal-os-sync-notified` | When the last notification about a stuck sync went out |
+| `personal-os-sync-failing`  | When syncing started failing                         |
+| `personal-os-sync-too-big`  | The files over 50 MB that were already reported      |
+| `personal-os-rules-applied` | The commit whose instructions the agent files hold   |
+| `personal-os-rules-held`    | The commit that's held for the owner's review              |
+| `personal-os-notes-rules-held` | Each held change to `CONVENTIONS.md`, and the version put back |
+| `personal-os-skills-taken`  | The skill names already taken in `~/.claude/skills/` |
+
+## Testing a change
+
+Test before pushing. With `AUTO_UPDATE` on, `main` here runs on every Mac within 2 minutes.
+
+- This Mac's launchd job runs the scripts in this folder as they are on disk. An edit
+  made here is live within 2 minutes, committed or not, so work in a git worktree until
+  it's tested.
+- Check the syntax with `bash -n`.
+- Run the sync against a scratch copy, never the real notes. Make a bare repo and a
+  clone of it with one commit pushed, then run
+  `PERSONAL_OS_UPDATED=1 KB_DIR=<clone> /bin/bash scripts/kb-sync.sh`. `PERSONAL_OS_UPDATED=1`
+  skips the pull of this repo.
+- To count notifications without showing any, put a stand-in `osascript` first on
+  `PATH` that writes its last argument to a file.
+- `PERSONAL_OS_NET_LIMIT` and `PERSONAL_OS_RUN_LIMIT` set the time limits, in seconds, for a test.
+- For a dead connection, point a scratch repo's `origin` at a local port that accepts
+  connections and never answers (`ssh://git@127.0.0.1:<port>/x.git` or http). To reach
+  the fetch in `workspace-update.sh`, run from a scratch clone on `main` with a `kb/`
+  clone inside it and `AUTO_UPDATE=yes`, since a worktree's branch skips that fetch.
+- A run still ends with `agent-rules.sh` and `link-skills.sh`, which write under
+  `~/.claude/`. Point `HOME` at a scratch folder too, or leave `about/preferences.md` and
+  `_skills/` out of the scratch copy, so the real files are left alone.
+
+## Safety reasons worth keeping
+
+- **Skills have no approval hold, and the server can't touch them.** The global
+  instructions have a hold because Claude can edit that note from any device. The server
+  can't change anything under `kb/_skills/`, and `undo_change` refuses a commit that
+  touched a skill. The sync still sends a notification if a change to a skill ever
+  arrives through Claude, since that would mean the server's check has broken.
+- **The notes are their own repo.** The sync commits everything in `kb/`, and the
+  server's GitHub token can be limited to one repo but not to one folder, so notes and
+  code can't share a repo. Every Claude plugin install copies this whole repo, which is
+  why it must never hold notes.
+- **Changes through Claude to the instructions or the rules wait for approval.** Those
+  files steer agents that can run commands on the Mac. Holding a change on the Mac,
+  instead of blocking the edit in the server, still lets the owner edit them from a phone.
+- **The self-update is off by default.** Whatever it pulls runs on the Mac every 2
+  minutes, so it's only safe when `origin` is a repo the owner controls.
+- **The first copy of the instructions keeps what was there.** `agent-rules.sh` replaces
+  `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, so the first time it finds one it didn't
+  write, it keeps it beside the new one, ending in `.before-personal-os`.

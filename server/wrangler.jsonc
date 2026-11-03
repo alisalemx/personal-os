@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "personal-os",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Secrets (set with `npx wrangler secret put <NAME>`):
+  //   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth app used for sign-in
+  //   COOKIE_ENCRYPTION_KEY                    random key for the sign-in cookies
+  //   KB_GITHUB_TOKEN                          fine-grained token, contents read/write on the notes repo only
+  "vars": {
+    // Fill these in before the first deploy. README.md says where each one comes from.
+    "OWNER_NAME": "Sam",
+    "KB_NAME": "SamOS",
+    "KB_REPO": "your-github-login/your-notes-repo",
+    "KB_BRANCH": "main",
+    // Who may sign in, by GitHub account number (https://api.github.com/users/<login> shows
+    // it as "id"). The username is only a fallback, so leave it as your own login.
+    "ALLOWED_GITHUB_IDS": "0",
+    "ALLOWED_GITHUB_LOGINS": "your-github-login",
+    // Where a sign-in may return to, besides localhost: Claude on the web, desktop, and phone.
+    "ALLOWED_REDIRECT_HOSTS": "claude.ai,claude.com",
+    // Commits made through Claude are signed "Claude (<KB_NAME>)", with your GitHub noreply
+    // address: https://github.com/settings/emails
+    "COMMIT_AUTHOR_EMAIL": "0+your-github-login@users.noreply.github.com",
+    "TIMEZONE": "UTC",
+    // The Worker's address, shown after the first deploy, like https://personal-os.<you>.workers.dev
+    "PUBLIC_URL": "https://personal-os.your-subdomain.workers.dev"
+  },
+
+  // No ids: the first deploy creates these and writes their ids back here.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "personal-os", "migrations_dir": "migrations" }],
+  // Created by `npm run first-deploy`, since deploys don't create Vectorize indexes.
+  "vectorize": [{ "binding": "VECTORS", "index_name": "personal-os-notes" }],
+  "ai": { "binding": "AI" },
+  // Shrinks big images before Claude sees them (read_file). Free up to 5,000 unique resizes a month.
+  "images": { "binding": "IMAGES" },
+
+  // Picks up edits pushed from the Mac (or made on github.com) and refreshes the search index.
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Lets the server import the plugin's SKILL.md as text, so it can serve the same guide.
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+
+  "observability": { "enabled": true },
+  "dev": { "port": 8788 }
+}

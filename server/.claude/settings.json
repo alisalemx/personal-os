@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(npx wrangler deploy*)",
+      "Bash(wrangler deploy*)"
+    ]
+  }
+}

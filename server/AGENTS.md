@@ -1,0 +1,152 @@
+# Personal OS server
+
+The MCP server for the owner's knowledge base. `README.md` is short and written for a
+person. This file holds the rules for working here. `src/AGENTS.md` says how the code
+behaves, so read it before changing how the server works.
+
+## Keep the docs in step with the code
+
+Update them in the same commit as the code:
+
+- A tool added, removed, renamed, or changed in `src/tools.ts`: the **Tools** table in
+  `README.md` lists every tool registered with `server.registerTool`, one line each.
+  Prompts and resources are covered in `src/AGENTS.md`.
+- A change to how notes, folders, links, files, search, or sign-in behave:
+  `src/AGENTS.md`.
+- A change to a rule for working here, the plugin, testing, or limits: this file.
+
+`npm run type-check` fails if the tool names in the code and the table differ. It can't
+tell whether a description is still accurate, so check those against the code yourself.
+
+## What the server may write
+
+The server writes notes in the template folders (live or archived), the files beside
+them, guides and `CONVENTIONS.md` (body edits through `edit_note`), and templates (new
+folders and fields, add-only). Keep it to those. It must never change `_skills/`,
+`AGENTS.md`, `README.md`, or Obsidian's settings in the notes repo, and putting one back
+to an earlier version counts as a change. Claude Code on the Mac runs those skills and
+follows those files, and it can run commands there, while nothing holds a change to them
+for the owner's approval. Ask the owner before adding anything that loads or writes
+skills.
+
+`undo_change` follows the same rule. A commit from the Mac sync can hold any file in the
+repo, so `checkUndo` in `src/undo.ts` checks every file in the commit, and where a renamed
+one came from. If one is outside the list it refuses the whole commit, names those files,
+and says to undo the commit on the Mac. Keep that check in front of anything the tool
+writes.
+
+A path that Claude gives is checked where it comes in: `cleanPath`, then
+`requireNotePath` or, in `edit_note`, the checks for a guide and the rules file. A tool
+that gets its paths any other way, like from a commit or from the repo's file list,
+checks them with `isManagedPath` in `src/undo.ts` before it writes. `read_note` reads
+further than this list, since it opens any Markdown file by path.
+
+The server also never writes a file named `agents.md`, `claude.md`, `claude.local.md`, or
+`agents.override.md`, in any folder and in any capitals. Claude Code and Codex on the Mac
+read a file with one of those names as instructions for its folder, with no approval
+step, as soon as a session opens any file there. `isInstructionName` in `src/notes.ts`
+holds the list. `requireNotePath` refuses such a path unless the note is only being read.
+`newNote` and `checkNewFolder` refuse to create one, with a hint to pick another file
+name. `isManagedPath` leaves it out, so undo refuses it, and a move leaves the links inside
+it alone and says which notes still point at the old path (`planMove` in `src/move.ts`).
+
+## Matched by the Mac scripts
+
+Four values here are also written in the workspace's scripts. Change them together.
+
+- The commit author, `Claude (<KB_NAME>)` in `src/github.ts`, is `SERVER_AUTHOR` in
+  `../scripts/config.sh`. The Mac uses it to tell a change made through Claude from an
+  edit made on a Mac. Both are built from `KB_NAME`, so `KB_NAME` in `wrangler.jsonc` and
+  in `personal-os.config` must be the same. If they differ, changes to the owner's AI
+  instructions and to `CONVENTIONS.md` made through Claude stop being held.
+- `ARCHIVE_NOTICE` in `src/notes.ts` is `NOTICE` in `../scripts/archive-banners.sh`, the
+  wording of the banner on archived notes.
+- `INSTRUCTION_NAMES` in `src/notes.ts` is `INSTRUCTION_FILES` in
+  `../scripts/kb-sync.sh`, which sends a notification if a file with one of those names
+  ever arrives through Claude.
+- `CHECK_TRAILER` in `src/rulescheck.ts` is `CHECK_TRAILER` in `../scripts/agent-rules.sh`
+  and `../scripts/notes-rules.sh`, the commit trailer with Clef's verdict on a held change.
+  The scripts also read its format (`<path> flagged`, `clear`, or `not checked`, then the
+  scores in brackets), and `AI_INSTRUCTIONS` is `NOTE_PATH` in `agent-rules.sh`. If any of
+  them differ, a flagged change gets the ordinary notification.
+
+## Deploying
+
+Deploy with `npm run deploy`, never `npx wrangler deploy`. It runs the type check, the
+tests, the migrations, and the saved search questions first, and stops if one fails.
+`.claude/settings.json` blocks the direct command for Claude.
+
+The first deploy on a new Cloudflare account is `npm run first-deploy`. It creates the
+Vectorize index and its `folder` metadata index (deploys don't create those), deploys,
+which creates the KV namespace and the D1 database and writes their ids into
+`wrangler.jsonc`, and then applies the migrations. Commit `wrangler.jsonc` after it.
+
+A change to a README or an `AGENTS.md` needs no deploy.
+
+Secrets are set with `npx wrangler secret put <NAME>`:
+
+| Name                    | What                                                              |
+| ----------------------- | ----------------------------------------------------------------- |
+| `GITHUB_CLIENT_ID`      | GitHub OAuth app, callback `<PUBLIC_URL>/callback`                |
+| `GITHUB_CLIENT_SECRET`  | Same OAuth app                                                    |
+| `COOKIE_ENCRYPTION_KEY` | Random, like the output of `openssl rand -hex 32`                 |
+| `KB_GITHUB_TOKEN`       | Fine-grained token: only the notes repo, Contents read and write |
+
+## The plugin
+
+`plugin/` is a Claude plugin with one small skill, `personal-os`. The skill only makes
+Claude reach for the knowledge base and load its rules, and holds none itself. The
+server doesn't list, search, or serve the owner's own skills in `_skills/`.
+
+- The plugin doesn't bundle the connector. The connector is added once in claude.ai
+  under Customize → Connectors, which covers every device, Cowork, and Claude Code.
+  Bundling it too would duplicate every tool and sign-in there.
+- The workspace repo is also a plugin marketplace (`../.claude-plugin/marketplace.json`),
+  so the plugin updates from GitHub. It's added once in Customize → Plugins → Add
+  marketplace, with the owner's copy of the repo.
+- After changing what the plugin does (its skill or `plugin.json`), bump `version` in
+  `plugin/.claude-plugin/plugin.json` and push.
+- `src/tools.ts` imports the skill's `SKILL.md` to serve it as a resource, so a change to
+  it needs a deploy too.
+
+## Testing
+
+`npm test` runs the unit tests in `test/` (Vitest), and `npm run deploy` runs them too. Add
+a test with every fix. Beyond that, test in two steps.
+
+- Search. `npm run search` runs `scripts/search-worker.ts` under `wrangler dev` with the
+  real D1, Vectorize, and AI (a config built from `wrangler.jsonc` into `.wrangler/`), so
+  the search code in this folder runs against the real index before it's deployed.
+  `try "question"` shows what it returns. `report [days]` reads the search log and lists
+  the likely misses (`src/searchlog.ts` says how each is judged). `check` runs the saved
+  questions, each with the note it should find, and `npm run deploy` stops when one fails.
+  Save one with `add "question" path/to/note.md` whenever a miss gets fixed, and drop one
+  with `remove <id>`. They're kept in D1 (`search_checks`), not in a repo, because they're
+  questions about the owner's life. If a deploy has to go out past a failing one, ask the
+  owner, then set `SKIP_SEARCH_CHECK=1`. The worker has no sign-in, so never deploy it.
+- Then live, after `npm run deploy`, through the connector. Use throwaway notes and undo
+  each change with `undo_change`, newest first, so the notes end where they started. Test
+  commits stay in the notes history, so keep live tests few.
+
+A Claude session that was already connected keeps the tool descriptions it loaded before
+a deploy. Its calls still reach the new code, and it sends a parameter its old schema
+doesn't have as text, so a new number parameter accepts text too (`z.coerce.number()`).
+
+## Limits
+
+- Cloudflare caps the outside requests one run can make (50 on Workers Free). Past the
+  cap, every request in that run fails. Indexing stops there and the next run carries
+  on, without counting it against any file (`failureOutcome` in `src/search.ts`). Only a
+  file that reaches the cap with a whole run to itself is counted.
+- A move that rewrites links in many notes can hit the same cap. It fails as a whole,
+  since the commit is only written at the end, so nothing is left half-moved.
+- The index refresh after a write runs after the reply (`waitUntil`), so a big write
+  can't turn into an error once it's committed. Keep it that way: after a write has gone
+  through, nothing should be able to turn the result into an error.
+- Claude Code saves a tool result over 50,000 characters to a file and shows Claude only
+  the start of it, so `get_context` returns a long result in parts (`src/parts.ts`). The
+  other tools return everything in one result, and `get_started` grows with
+  `CONVENTIONS.md` and the `about/` notes.
+- Files are capped at 20 MB (`MAX_FILE_BYTES` in `src/files.ts`). On Workers Free,
+  requests get about 10 ms of CPU, so keep file bytes out of JavaScript: don't decode,
+  loop over, or `JSON.stringify` them.

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "personal-os",
+  "description": "The Personal OS plugin for Claude.",
+  "owner": {
+    "name": "The Personal OS authors"
+  },
+  "plugins": [
+    {
+      "name": "personal-os",
+      "displayName": "Personal OS",
+      "description": "Tells Claude when to use your Personal OS knowledge base. Pairs with your Personal OS connector.",
+      "source": "./server/plugin",
+      "category": "productivity"
+    }
+  ]
+}
