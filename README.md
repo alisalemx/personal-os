@@ -10,24 +10,25 @@ your Mac for Obsidian and Claude Code.
 - **A notes repo with rules built in.** Folders for work, life, people, and an inbox,
   each with a template, and a `CONVENTIONS.md` that tells Claude where things go.
 - **One set of instructions for every assistant.** You write your preferences once, in a
-  note. Claude reads them through the server, and the Mac copies them into Claude Code
-  and Codex.
+  note. Claude reads them through the server, and the Mac copies them into Claude Code,
+  Codex, OpenCode, and Antigravity.
 - **Guides Claude loads when a kind of work comes up.** You write your own. The starter
   has two: one that explains how a guide is laid out, and one for moving memories over
   from Claude's memory.
 - **Search by meaning and keyword,** with work and personal notes kept apart.
 - **Full history.** Every change is a commit, and Claude can undo one.
-- **Protection against planted instructions.** A change to your instructions or the
-  notes rules made through Claude waits for your approval on the Mac, with an automatic
-  check for prompt injection.
+- **Protection against planted instructions.** A change to your instructions made
+  through Claude waits for your approval on the Mac, and a change to the notes rules waits
+  in a pull request. Both get an automatic check for prompt injection.
 
 ## What's in this repo
 
 | Folder        | What it is                                                         |
 | ------------- | ------------------------------------------------------------------ |
 | `server/`     | The MCP server, a Cloudflare Worker, and the Claude plugin         |
-| `scripts/`    | The Mac sync job and the Claude Code hook                          |
+| `scripts/`    | The Mac sync job and the hooks for Claude Code and Antigravity     |
 | `kb-starter/` | What your notes repo starts from                                   |
+| `extras/`     | Optional additions, off until you ask for one                      |
 | `setup.sh`    | Sets up a Mac                                                      |
 
 Your notes live in their own private repo, cloned into `kb/` here and ignored by this
@@ -57,6 +58,17 @@ well: open this folder in it and ask it to set things up.
 
 Needs Claude Code 2.1.277 or later, the first version that reads `AGENTS.md`.
 
+## Optional
+
+- **Daily memory sync.** Claude's own memory learns from your chats, apart from your notes. A
+  scheduled task can copy what it learned into your notes every day, and can also correct
+  lines in Claude's memory that your notes have made out of date. It saves without asking
+  each time, so it's off by default. To turn it on, tell Claude Code *"Set up the daily
+  memory sync"*, and it explains the choices first. It needs a paid Claude plan.
+  [`extras/memory-sync.md`](extras/memory-sync.md) has the steps.
+- **Antigravity.** Add `antigravity.google` to `ALLOWED_REDIRECT_HOSTS` in
+  `server/wrangler.jsonc`, deploy, and run `scripts/antigravity-setup.sh`.
+
 ## Settings
 
 `setup.sh` saves your answers in `personal-os.config`, which git ignores:
@@ -83,15 +95,18 @@ your Mac.
 | The notes haven't synced with GitHub for some minutes    | Ask Claude Code to check the sync                |
 | A sync ran for 30 minutes and was stopped                | Nothing, the next one starts by itself           |
 | A file in the knowledge base is over 50 MB               | Make it smaller or move it out                   |
-| Your AI instructions or the notes rules were changed through Claude | It's on hold. Open Claude Code, which offers to review it |
+| Your AI instructions were changed through Claude         | It's on hold. Open Claude Code, which offers to review it |
+| A change to the notes rules is waiting in a pull request | Open Claude Code, which offers to review it      |
+| The Personal OS folder has been behind GitHub for an hour | Ask Claude Code to check its uncommitted changes |
 
 Being offline sends nothing. The sync picks up again by itself, and its log is at
 `~/Library/Logs/personal-os-sync.log`.
 
 ## Where the detail is
 
+- [`UPDATING.md`](UPDATING.md): bringing an older copy up to date.
 - [`AGENTS.md`](AGENTS.md): the rules for working in this folder.
-- [`scripts/AGENTS.md`](scripts/AGENTS.md): how the sync job and the hook work.
+- [`scripts/AGENTS.md`](scripts/AGENTS.md): how the sync job and the hooks work.
 - [`server/README.md`](server/README.md): the server, its tools, and deploying it.
 
 ## License

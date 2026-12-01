@@ -10,13 +10,30 @@ import { linkTargets } from "./links";
 import { ARCHIVE, folderOf, isArchived, isNotePath, loadSchema, parseNote, str, tagList, type Schema } from "./notes";
 
 const EMBED_MODEL = "@cf/baai/bge-m3"; // multilingual, 1024 dimensions
-const CHUNK_MAX = 1500;
+// bge-m3 takes up to 8,192 tokens. A section's chunks stay within CHUNK_MAX, so each one is about
+// one topic. embed() cuts anything over EMBED_MAX, which still stays far below the token limit in
+// any language, so the text that decides a note's side (sideText) keeps the 3,000 characters it
+// always had.
+export const CHUNK_MAX = 1500;
+export const EMBED_MAX = 3000;
 
-type Chunk = { heading: string; text: string };
+export type Chunk = { heading: string; text: string };
 
 // ---------- Chunking and embedding ----------
 
-function chunkBody(body: string): Chunk[] {
+/** What gets embedded for a chunk: the note's title and the section's heading, then its text. */
+export function embedText(title: string, c: Chunk): string {
+	return `${title}${c.heading ? ` / ${c.heading}` : ""}\n\n${c.text}`;
+}
+
+/**
+ * Split a note's body into chunks of at most CHUNK_MAX characters, each with its section's
+ * heading. A section that's too long splits at blank lines. A paragraph that's still too long,
+ * like a bullet list or a table, splits at line breaks, so each item or row stays whole. A line
+ * that's still too long splits at sentence ends, and as a last resort by length. With a title,
+ * each chunk also leaves room for the title and heading that embedText puts in front of it.
+ */
+export function chunkBody(body: string, title = ""): Chunk[] {
 	const sections: Chunk[] = [];
 	let heading = "";
 	let buf: string[] = [];
@@ -36,27 +53,76 @@ function chunkBody(body: string): Chunk[] {
 	}
 	flush();
 
-	// Split long sections on paragraph boundaries.
 	const out: Chunk[] = [];
 	for (const s of sections) {
-		if (s.text.length <= CHUNK_MAX) {
-			out.push(s);
-			continue;
-		}
-		let cur = "";
-		for (const para of s.text.split(/\n\s*\n/)) {
-			if (cur && cur.length + para.length > CHUNK_MAX) {
-				out.push({ heading: s.heading, text: cur });
-				cur = "";
-			}
-			cur = cur ? `${cur}\n\n${para}` : para;
-		}
-		if (cur) out.push({ heading: s.heading, text: cur });
+		// A very long title or heading would leave no room, so keep at least a third. embed() cuts
+		// anything still over the limit.
+		const room = Math.max(CHUNK_MAX - embedText(title, { heading: s.heading, text: "" }).length, Math.floor(CHUNK_MAX / 3));
+		for (const text of pack(s.text, room)) out.push({ heading: s.heading, text });
 	}
 	return out;
 }
 
+// Where a long text may split, coarsest first, and what joins the pieces back together.
+const SPLITS: { at: RegExp; join: string }[] = [
+	{ at: /\n\s*\n/, join: "\n\n" }, // paragraphs
+	{ at: /\n/, join: "\n" }, // lines: a list item, a table row, a line of code
+	{ at: /(?<=[.!?…؟。]["'”’)\]]*)\s+/, join: " " }, // sentences
+];
+
+/** Pieces of `text`, each at most `max` long, split as coarsely as they can be. */
+function pack(text: string, max: number, level = 0): string[] {
+	if (text.length <= max) return [text];
+	if (level === SPLITS.length) return cut(text, max);
+	const { at, join } = SPLITS[level];
+	const out: string[] = [];
+	let cur = "";
+	for (const piece of text.split(at)) {
+		for (const part of pack(piece, max, level + 1)) {
+			if (!part.trim()) continue;
+			if (cur && cur.length + join.length + part.length > max) {
+				out.push(cur);
+				cur = "";
+			}
+			cur = cur ? `${cur}${join}${part}` : part;
+		}
+	}
+	if (cur) out.push(cur);
+	return out;
+}
+
+/** The last resort for text with no sentence end in reach: cut by length, at a space if there's one. */
+function cut(text: string, max: number): string[] {
+	const out: string[] = [];
+	let rest = text;
+	while (rest.length > max) {
+		const space = rest.lastIndexOf(" ", max);
+		const at = space > max / 2 ? space : clip(rest, max).length;
+		out.push(rest.slice(0, at));
+		rest = rest.slice(at).trimStart();
+	}
+	if (rest) out.push(rest);
+	return out;
+}
+
+/** What's compared with the work and life topics to give a people or inbox note its side. */
+export function sideText(title: string, tags: string[], body: string): string {
+	return clip(`${title}\n${tags.join(", ")}\n${body}`, EMBED_MAX);
+}
+
+/** The first `max` characters of `text`, without splitting an emoji or other two-part character. */
+function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const code = text.charCodeAt(max - 1);
+	return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
 async function embed(env: Env, texts: string[]): Promise<number[][]> {
+	// chunkBody keeps chunks well under this, so it only catches what it can't, like a huge heading.
+	texts = texts.map((t) => {
+		if (t.length > EMBED_MAX) console.warn(`Cut a ${t.length}-character text to ${EMBED_MAX} before embedding it.`);
+		return clip(t, EMBED_MAX);
+	});
 	const vectors: number[][] = [];
 	for (let i = 0; i < texts.length; i += 50) {
 		const res = (await env.AI.run(EMBED_MODEL as any, { text: texts.slice(i, i + 50) } as any)) as { data?: number[][] };
@@ -161,7 +227,7 @@ async function store(env: Env, schema: Schema, path: string, blobSha: string, pr
 
 	let chunks: Chunk[] = [];
 	if (!archived) {
-		chunks = chunkBody(doc.body);
+		chunks = chunkBody(doc.body, title);
 		// Header-only notes (quick captures) are still findable by title and tags.
 		if (chunks.length === 0) chunks = [{ heading: "", text: [title, ...tags].join(" ") }];
 	}
@@ -174,8 +240,8 @@ async function store(env: Env, schema: Schema, path: string, blobSha: string, pr
 	if (classify && tags.some((t) => t.toLowerCase() === "private")) side = "life";
 
 	if (chunks.length) {
-		const texts = chunks.map((c) => `${title}${c.heading ? ` / ${c.heading}` : ""}\n\n${c.text}`);
-		if (classify && !side) texts.push(`${title}\n${tags.join(", ")}\n${doc.body}`.slice(0, 3000));
+		const texts = chunks.map((c) => embedText(title, c));
+		if (classify && !side) texts.push(sideText(title, tags, doc.body));
 		const vectors = await embed(env, texts);
 		if (vectors.length > chunks.length) side = (await vectorSide(env, vectors.pop()!)) ?? null;
 		await env.VECTORS.upsert(
@@ -236,7 +302,7 @@ async function removeNote(env: Env, path: string, chunkCount: number) {
 const PROBLEMS = "index_problems";
 const MAX_ATTEMPTS = 3;
 
-// One run can only make so many outside requests (50 on Workers Free), and a run with a lot to
+// One run can only make so many outside requests (50 on Workers Free, 10,000 on Workers Paid), and a run with a lot to
 // index reaches that cap partway through. That says nothing about the file it happened on.
 const isBudgetError = (e: unknown) => /too many subrequests/i.test(e instanceof Error ? e.message : String(e));
 
@@ -400,19 +466,28 @@ const ftsQuery = (terms: string[]) => (terms.length ? terms.map((t) => `"${t}"`)
  * left alone. The closest words within 1 edit (2 for words of 6 letters or more) are used, and
  * only ones starting with the same letter. `chunks_vocab` lists the index's words as stemmed by
  * the porter tokenizer ("color", "colour"), so the distance is to the stem.
+ *
+ * The words starting with a letter are asked for as a range ("p" up to "q"), which the word list
+ * looks up directly. Asking with `substr(term, 1, 1) = ?` reads every word in the index instead,
+ * and D1 bills by rows read.
  */
-async function closeWords(env: Env, terms: string[]): Promise<string[]> {
+export async function closeWords(env: Env, terms: string[]): Promise<string[]> {
 	const words = terms.filter((t) => t.length >= 4 && /^\p{L}+$/u.test(t));
 	if (!words.length) return [];
 	const results = await env.DB.batch<{ term: string }>(
-		words.flatMap((w) => [
-			env.DB.prepare(`SELECT id AS term FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 1`).bind(`"${w}"`),
-			env.DB.prepare(`SELECT term FROM chunks_vocab WHERE substr(term, 1, 1) = ?1 AND length(term) BETWEEN ?2 AND ?3`).bind(
-				w[0],
-				w.length - 2,
-				w.length + 2,
-			),
-		]),
+		words.flatMap((w) => {
+			const first = String.fromCodePoint(w.codePointAt(0)!);
+			const next = String.fromCodePoint(w.codePointAt(0)! + 1);
+			return [
+				env.DB.prepare(`SELECT id AS term FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 1`).bind(`"${w}"`),
+				env.DB.prepare(`SELECT term FROM chunks_vocab WHERE term >= ?1 AND term < ?2 AND length(term) BETWEEN ?3 AND ?4`).bind(
+					first,
+					next,
+					w.length - 2,
+					w.length + 2,
+				),
+			];
+		}),
 	);
 	const out: string[] = [];
 	words.forEach((w, i) => {
@@ -548,6 +623,8 @@ const otherOf = (side: Side): Side => (side === "work" ? "life" : "work");
 // question like "what am I doing this week" stays on both. Changing these doesn't re-sort notes
 // already indexed; a migration that clears blob_sha for shared notes does. Tune them when an
 // owner's work or life looks different.
+// A gap here leaves a question to the top matches, which shift as notes are added. Check a new topic
+// with npm run search check and the logged questions.
 const SIDE_TOPICS: Record<Side, string[]> = {
 	work: [
 		"job, employer, clients, contracts, invoices",
@@ -559,6 +636,7 @@ const SIDE_TOPICS: Record<Side, string[]> = {
 		"personal finances, money, savings, taxes, banking",
 		"family, friends, relationships, legal matters",
 		"hobbies, interests, travel, home",
+		"shopping, clothes, gifts, things I own",
 	],
 };
 const SIDE_MARGIN = 0.07;
@@ -670,6 +748,22 @@ export async function notesLinkingTo(env: Env, targets: string[], tree: TreeMap,
 }
 
 /** Titles of indexed notes, by path. */
+/**
+ * What get_started reads from the index: note titles, files search gave up on, and notes per
+ * folder. When the index can't be read (during a D1 outage, say), it
+ * returns nothing for them and the error instead, so get_started still loads everything that
+ * comes from GitHub.
+ */
+export async function startingPoint(env: Env, titlePaths: string[]) {
+	try {
+		const [titles, problems, counts] = await Promise.all([noteTitles(env, titlePaths), indexProblems(env), folderCounts(env)]);
+		return { titles, problems, counts, error: null };
+	} catch (e) {
+		console.error("get_started couldn't read the index", e);
+		return { titles: new Map<string, string>(), problems: [], counts: null, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
 export async function noteTitles(env: Env, paths: string[]): Promise<Map<string, string>> {
 	if (!paths.length) return new Map();
 	const { results } = await env.DB.prepare(`SELECT path, title FROM notes WHERE path IN (SELECT value FROM json_each(?1))`)

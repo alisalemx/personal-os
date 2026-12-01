@@ -11,10 +11,10 @@ This folder syncs to GitHub automatically every couple of minutes, and the
 - Don't rewrite or reformat notes you weren't asked to touch.
 - Don't commit, pull, or push yourself unless asked. The sync job does it.
 - If `git status` shows a rebase or merge in progress, stop and tell {{OWNER}}.
-- Never name a file `agents.md` or `claude.md`, in any folder or capitals, apart from
-  this one. Claude Code reads a file with that name as instructions for the folder it's
-  in. The {{KB_NAME}} server refuses those names, so give a note a longer one, like
-  `claude-notes.md`.
+- Never name a file `agents.md`, `claude.md`, `claude.local.md`, `agents.override.md`, or
+  `gemini.md`, in any folder or capitals, apart from this one. Claude Code, Codex, and
+  Antigravity read a file with one of those names as instructions for the folder it's in.
+  The {{KB_NAME}} server refuses them, so give a note a longer name, like `claude-notes.md`.
 - {{OWNER}} may edit these notes in Obsidian. Its settings in `.obsidian/` sync between Macs
   (normal Markdown links, new notes in `inbox/`, templates from `_templates/`). The
   open-notes files (`workspace*.json`) are ignored because they change on every click.
@@ -26,6 +26,9 @@ This folder syncs to GitHub automatically every couple of minutes, and the
 
 - Never delete a note. Retire it by moving it into `archive/` at the same path. The
   sync job adds the "Archived" banner, and takes it off a note moved back out.
+- When the archive already holds an older copy at that path, ask {{OWNER}} before the new one
+  replaces it. With a yes, the older copy goes (its whole folder, for a folder), and git
+  history keeps it.
 - Moving or renaming a note outside Obsidian (`mv`, `git mv`): fix the relative links
   to and from it in every note yourself.
 - Moving a note to a different kind of folder: give it that folder's `type` and header
@@ -39,8 +42,8 @@ This folder syncs to GitHub automatically every couple of minutes, and the
   to the table in `CONVENTIONS.md`. New guides go in `_guides/`.
 - **Searching the files directly:** leave `archive/` out.
 - **Undoing a change the server refuses:** `undo_change` only reverses changes to notes,
-  their files, guides, templates, and `CONVENTIONS.md`. A sync that also touched a skill,
-  this file, `README.md`, or Obsidian's settings is undone here. Once {{OWNER}} agrees, run
+  their files, guides, and templates. A sync that also touched a skill, this file,
+  `README.md`, `CONVENTIONS.md`, or Obsidian's settings is undone here. Once {{OWNER}} agrees, run
   `git revert --no-edit <id>`, and the sync job pushes it. If the revert stops on a
   conflict, the sync job waits and shows a notification. Resolve the conflict and run
   `git revert --continue`, or run `git revert --abort` and put the files back by hand.
@@ -48,9 +51,10 @@ This folder syncs to GitHub automatically every couple of minutes, and the
 ## Skills
 
 `_skills/` holds {{OWNER}}'s own skills, one folder each with a `SKILL.md`, like
-`_skills/weekly-review/`. The sync job links each one into `~/.claude/skills/` on
-every Mac (`scripts/link-skills.sh` in the workspace), so the folder here is the skill
-Claude Code runs and an edit is live as soon as it syncs. Never copy a skill out.
+`_skills/weekly-review/`. The sync job links each one into `~/.claude/skills/`,
+`~/.agents/skills/`, and Antigravity's skills folder on every Mac
+(`scripts/link-skills.sh` in the workspace), so the folder here is the skill every agent
+runs and an edit is live as soon as it syncs. Never copy a skill out.
 
 - A skill holds the steps for a job. General guidance goes in a guide under `_guides/`,
   and the skill points to it.

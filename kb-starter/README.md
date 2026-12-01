@@ -19,8 +19,8 @@ Work and personal life are kept apart.
   a template adds a folder.
 - **`_guides/`:** guides Claude loads when a kind of work comes up. The `guides` guide
   says how one is laid out.
-- **`_skills/`:** skills for Claude Code, if any. The sync job links each one into Claude
-  Code on the Mac.
+- **`_skills/`:** skills for AI agents on the Mac. The sync job links each one into Claude
+  Code and the other agents. `check-approvals` reviews changes that wait for approval.
 
 Images and documents sit in a `files/` folder beside the note they belong to.
 

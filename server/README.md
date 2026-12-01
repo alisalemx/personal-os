@@ -19,7 +19,9 @@ Claude (any device) ──MCP──▶ Worker ──GitHub API──▶ notes re
 - Search matches by keyword and by meaning, and keeps work and life apart.
 - Folders come from `_templates/` in the notes repo, and the rules from its
   `CONVENTIONS.md`, so changing either needs no deploy.
-- The server only writes notes, the files beside them, guides, templates, and the rules.
+- The server only writes notes, the files beside them, guides, and templates. A change to
+  the rules made through Claude opens a pull request on the notes repo, and takes effect
+  when you merge it.
 
 ## Tools
 
@@ -32,12 +34,12 @@ Claude (any device) ──MCP──▶ Worker ──GitHub API──▶ notes re
 | `read_note`        | Read a note, a guide, a template, or the rules                   |
 | `create_note`      | Create a note from its folder's template                        |
 | `save_notes`       | Create and add to many notes as one change                      |
-| `define_note_type` | Add a new folder with its own fields and sections               |
+| `define_note_type` | Add a new folder, and propose its row in the rules              |
 | `add_field`        | Add a field to a folder's template                              |
-| `edit_note`        | Edit a note, a guide, or the rules                               |
+| `edit_note`        | Make one edit or several to a note or guide, or propose one to the rules |
 | `move_note`        | Rename, refile, or restore a note, fixing its header and links   |
-| `archive_note`     | Retire a note to `archive/`, fixing links                       |
-| `save_file`        | Save an image or document beside a note and link it             |
+| `archive_note`     | Retire a note to `archive/`, fixing links, and replace an older copy if you agree |
+| `save_file`        | Save images or documents beside a note and link them            |
 | `read_file`        | Open a file: images as images, documents as text                |
 | `recent_changes`   | Show the latest changes and who made them                       |
 | `undo_change`      | Reverse one change to something the server manages              |
@@ -55,7 +57,7 @@ You need a Cloudflare account (the free Workers plan works) and the notes repo
    it prints in `PUBLIC_URL` and commit `wrangler.jsonc`.
 4. Make a GitHub OAuth app (GitHub → Settings → Developer settings → OAuth Apps) with the
    callback `<PUBLIC_URL>/callback`, and a fine-grained token with access to the notes
-   repo only, Contents read and write.
+   repo only, Contents and Pull requests both read and write.
 5. Set the four secrets with `npx wrangler secret put <NAME>`: `GITHUB_CLIENT_ID`,
    `GITHUB_CLIENT_SECRET`, `COOKIE_ENCRYPTION_KEY` (any random string, like
    `openssl rand -hex 32`), and `KB_GITHUB_TOKEN`. Then run `npm run deploy`.
@@ -73,7 +75,8 @@ connector is added separately, as above.
 
 The server reaches the notes repo with a GitHub token, `KB_GITHUB_TOKEN`, which expires.
 `get_started` tells Claude to warn you when it has less than 30 days left. To renew it,
-make a new fine-grained token (only the notes repo, Contents read and write) and run
+make a new fine-grained token (only the notes repo, Contents and Pull requests both
+read and write) and run
 `npx wrangler secret put KB_GITHUB_TOKEN`.
 
 ## Development
@@ -83,7 +86,7 @@ npm install
 npm run type-check      # type check, and check the Tools table against the code
 npm test                # unit tests (test/)
 npm run search report   # where search likely missed
-npm run deploy          # checks, tests, migrations, saved search questions, then deploy
+npm run deploy          # package check, checks, tests, migrations, saved search questions, then deploy
 npm run cf-typegen      # after changing wrangler.jsonc
 npx wrangler tail       # live logs
 ```

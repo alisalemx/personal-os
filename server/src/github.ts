@@ -1,10 +1,14 @@
 // Thin wrapper over the GitHub REST API for the knowledge base repo.
-// Every write becomes a commit, which is what gives us history and undo. Every commit goes
-// through putFile or commit, so the rules check (rulescheck.ts) sits in both and no tool can skip it.
+// Every write becomes a commit, which is what gives us history and undo. Every commit to the main
+// branch goes through putFile or commit, so two checks sit in both and no tool can skip them: the
+// rules check (rulescheck.ts), and the refusal to write a file that only changes through a pull
+// request (review.ts). openReview is the one way such a file changes, on a branch of its own.
 
 import { Buffer } from "node:buffer";
 import { names } from "./names";
-import { withRulesCheck } from "./rulescheck";
+import { UserError } from "./notes";
+import { checkChange, withRulesCheck } from "./rulescheck";
+import { refuseReviewed, reviewBody, reviewBranch, reviewedFile, type Review } from "./review";
 
 const API = "https://api.github.com";
 
@@ -16,6 +20,9 @@ export class GitHubError extends Error {
 		super(message);
 	}
 }
+
+const NO_PULL_REQUESTS =
+	`${names.kb} can't open pull requests yet, so the change wasn't saved. Tell ${names.owner}: the KB_GITHUB_TOKEN needs the "Pull requests: Read and write" permission on the notes repo (the server's README says how to renew the token).`;
 
 export type TreeMap = Map<string, string>; // path -> blob sha
 
@@ -141,6 +148,7 @@ export class Repo {
 	 * Returns the new blob sha.
 	 */
 	async putFile(path: string, text: string, message: string, expectedSha?: string): Promise<string> {
+		refuseReviewed([path]);
 		const checked = await withRulesCheck(this.env.AI, message, [
 			{ path, before: async () => (expectedSha ? this.blob(expectedSha) : ""), after: async () => text },
 		]);
@@ -159,18 +167,32 @@ export class Repo {
 	}
 
 	/**
+	 * Store a file's bytes as a blob, not yet part of any commit. Returns its sha, which a later
+	 * commit can point at (`{ path, blobSha }`). GitHub drops a blob no commit ever uses.
+	 */
+	async putBlob(bytes: Uint8Array): Promise<string> {
+		// Built by hand rather than with JSON.stringify, which would scan every character of a
+		// large file again. Base64 never needs escaping.
+		const base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+		const blob = await this.api<{ sha: string }>(`/git/blobs`, { method: "POST", json: `{"encoding":"base64","content":"${base64}"}` });
+		return blob.sha;
+	}
+
+	/**
 	 * Apply several file changes as one commit. `build` gets the current tree, returns the
 	 * changes, and should throw if they're no longer safe. Retries once if the branch
-	 * moved underneath us.
+	 * moved underneath us. A `message` given as a function is read after `build`, so it can
+	 * say what the build found.
 	 */
-	async commit(message: string, build: (tree: TreeMap) => FileChange[] | Promise<FileChange[]>): Promise<string> {
+	async commit(message: string | (() => string), build: (tree: TreeMap) => FileChange[] | Promise<FileChange[]>): Promise<string> {
 		for (let attempt = 0; ; attempt++) {
 			const head = await this.headSha();
 			const current = await this.tree(head);
 			const changes = await build(current);
+			refuseReviewed(changes.map((c) => c.path));
 			const checked = await withRulesCheck(
 				this.env.AI,
-				message,
+				typeof message === "function" ? message() : message,
 				changes.map((c) => ({
 					path: c.path,
 					before: async () => (current.has(c.path) ? this.blob(current.get(c.path)!) : ""),
@@ -180,17 +202,7 @@ export class Repo {
 			);
 			// Files go up as blobs first: a tree entry can only hold text inline.
 			const blobs = new Map<string, string>();
-			for (const c of changes) {
-				if (!("bytes" in c)) continue;
-				// Built by hand rather than with JSON.stringify, which would scan every character of a
-				// large file again. Base64 never needs escaping.
-				const base64 = Buffer.from(c.bytes.buffer, c.bytes.byteOffset, c.bytes.byteLength).toString("base64");
-				const blob = await this.api<{ sha: string }>(`/git/blobs`, {
-					method: "POST",
-					json: `{"encoding":"base64","content":"${base64}"}`,
-				});
-				blobs.set(c.path, blob.sha);
-			}
+			for (const c of changes) if ("bytes" in c) blobs.set(c.path, await this.putBlob(c.bytes));
 			const headCommit = await this.api<{ tree: { sha: string } }>(`/git/commits/${head}`);
 			const tree = await this.api<{ sha: string }>(`/git/trees`, {
 				method: "POST",
@@ -222,6 +234,64 @@ export class Repo {
 				if (e instanceof GitHubError && e.status === 422 && attempt === 0) continue;
 				throw e;
 			}
+		}
+	}
+
+	/** The open pull requests that change this file, oldest first. */
+	async openReviews(path: string): Promise<{ url: string; number: number }[]> {
+		const q = new URLSearchParams({ state: "open", base: this.env.KB_BRANCH, per_page: "100", sort: "created", direction: "asc" });
+		const pulls = await this.api<{ number: number; html_url: string; head: { ref: string } }[]>(`/pulls?${q}`);
+		return pulls.filter((p) => reviewedFile(p.head.ref) === path).map((p) => ({ url: p.html_url, number: p.number }));
+	}
+
+	/**
+	 * Put a change to a reviewed file in front of the owner: one commit on a new branch cut from the main
+	 * branch, and a pull request against it. The main branch isn't touched. `what` says what the
+	 * change does, for the commit and the pull request. Throws if `expectedSha` is given and the
+	 * file on main is no longer that version. A `text` given as a function builds the new text from
+	 * the file as it is on the commit the branch is cut from, so a change made from a copy read
+	 * earlier can't take back an edit that reached main since.
+	 */
+	async openReview(path: string, text: string | ((before: string) => string), what: string, expectedSha?: string): Promise<Review> {
+		// Listing comes first: it fails when the token can't use pull requests, before anything is written.
+		let others: Review["others"];
+		try {
+			others = await this.openReviews(path);
+		} catch (e) {
+			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(NO_PULL_REQUESTS);
+			throw e;
+		}
+		const head = await this.headSha();
+		const current = (await this.tree(head)).get(path);
+		if (expectedSha && current !== expectedSha) {
+			throw new UserError("The note changed since you read it. Read it again, then redo the edit on the latest version.");
+		}
+		const before = current ? await this.blob(current) : "";
+		if (typeof text === "function") text = text(before);
+		if (before === text) throw new UserError(`That leaves ${path} as it is, so there's nothing to review.`);
+		const check = await checkChange(this.env.AI, path, before, text);
+		const headCommit = await this.api<{ tree: { sha: string } }>(`/git/commits/${head}`);
+		const tree = await this.api<{ sha: string }>(`/git/trees`, {
+			method: "POST",
+			body: { base_tree: headCommit.tree.sha, tree: [{ path, mode: "100644", type: "blob", content: text }] },
+		});
+		const commit = await this.api<{ sha: string }>(`/git/commits`, {
+			method: "POST",
+			body: { message: what, tree: tree.sha, parents: [head], author: this.author, committer: this.author },
+		});
+		const branch = reviewBranch(path, !("error" in check) && check.flagged, commit.sha.slice(0, 7));
+		await this.api(`/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+		try {
+			const pull = await this.api<{ number: number; html_url: string }>(`/pulls`, {
+				method: "POST",
+				body: { title: what, head: branch, base: this.env.KB_BRANCH, body: reviewBody(path, check, what, before, text) },
+			});
+			return { url: pull.html_url, number: pull.number, branch, others };
+		} catch (e) {
+			// A branch with no pull request would still set off the Mac's reminder, with nothing to review.
+			await this.api(`/git/refs/heads/${branch}`, { method: "DELETE" }).catch((err) => console.error(`Deleting ${branch} failed`, err));
+			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(NO_PULL_REQUESTS);
+			throw e;
 		}
 	}
 

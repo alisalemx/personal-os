@@ -41,7 +41,6 @@ describe("isManagedPath", () => {
 			"_guides/writing.md",
 			"_guides/work/clients.md",
 			"_templates/work/projects.md",
-			"CONVENTIONS.md",
 		]) {
 			expect(isManagedPath(path, schema), path).toBe(true);
 		}
@@ -59,6 +58,8 @@ describe("isManagedPath", () => {
 			"archive/AGENTS.md",
 			"archive/_skills/weekly-review/SKILL.md",
 			"work/AGENTS.md",
+			// The rules file only changes through a pull request, so nothing writes it to main.
+			"CONVENTIONS.md",
 			"conventions.md",
 			"_templates/README.md",
 			"_guides/files/chart.png",
@@ -76,7 +77,7 @@ describe("isManagedPath", () => {
 });
 
 describe("checkUndo", () => {
-	it("lets through a change to notes, their files, guides, templates, and the rules", () => {
+	it("lets through a change to notes, their files, guides, and templates", () => {
 		expect(() =>
 			checkUndo(
 				[
@@ -85,7 +86,6 @@ describe("checkUndo", () => {
 					file("archive/work/notes/old.md", "renamed", "work/notes/old.md"),
 					file("_guides/writing.md"),
 					file("_templates/work/clients.md", "added"),
-					file("CONVENTIONS.md"),
 				],
 				schema,
 			),
@@ -111,7 +111,7 @@ describe("checkUndo", () => {
 	it("refuses the whole change when only some of its files are outside", () => {
 		const undo = () => checkUndo([file("people/jordan.md"), file(".obsidian/app.json"), file("work/notes/idea.md", "added")], schema);
 		expect(undo).toThrow(/- \.obsidian\/app\.json\n/);
-		expect(undo).not.toThrow(/people\/mom\.md|work\/notes\/idea\.md/);
+		expect(undo).not.toThrow(/people\/jordan\.md|work\/notes\/idea\.md/);
 		// The notes in it can still be fixed from Claude, so the message says so.
 		expect(undo).toThrow(/or read the notes it changed and fix them by hand\.$/);
 	});

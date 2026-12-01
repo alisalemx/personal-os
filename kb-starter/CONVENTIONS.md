@@ -4,9 +4,9 @@ This is {{OWNER}}'s knowledge base. It's plain Markdown in a GitHub repo, edited
 {{OWNER}}'s Mac (in Obsidian or by an AI assistant, which also follows `AGENTS.md`) and
 through the {{KB_NAME}} MCP server from Claude on any device. Both follow these rules.
 
-A change to this file made through the MCP server is held. The Mac puts the file back to
-the earlier version, and the change waits for {{OWNER}}'s approval in Claude Code. A change
-made on the Mac takes effect straight away.
+A change to this file made through the MCP server doesn't take effect by itself. It goes
+into a pull request on GitHub, and the file stays as it is until {{OWNER}} merges it. A
+change made on the Mac takes effect straight away.
 
 ## Folders
 
@@ -78,8 +78,10 @@ Code on the Mac then shows the note to every session that starts in that repo.
 ## Guides
 
 `_guides/` holds guides: how to write notes in a folder, or how {{OWNER}} wants a kind of
-work done. `_guides/work/projects.md` would be the `work/projects/` folder's guide. Each
-guide's header has a `title` and a `description` that says when to load it.
+work done. `_guides/work/projects.md` would be the `work/projects/` folder's guide. Related
+guides can share a folder: `_guides/writing/writing.md` loads as `writing`, and another
+guide beside it as `writing/emails`. Each guide's header has a `title` and a `description`
+that says when to load it.
 
 - Always load a folder's guide before creating or editing notes there. Through the MCP
   server, `get_started` lists the guides and `get_context` loads them.
@@ -115,9 +117,10 @@ and csv, up to 20 MB each. No video or audio.
 - **Subfolders:** folder and main note share the name, like
   `work/projects/recipe-app/recipe-app.md`
 - **Inbox:** date first, like `inbox/2026-01-15-call-the-bank.md`
-- **Never `agents.md` or `claude.md`:** AI coding tools read a file with either name as
-  their instructions for that folder. Keep the title and give the note a longer file
-  name, like `claude-notes.md`
+- **Never `agents.md`, `claude.md`, `claude.local.md`, `agents.override.md`, or
+  `gemini.md`:** AI coding tools read a file with one of those names as their instructions
+  for that folder. Keep the title and give the note a longer file name, like
+  `claude-notes.md`
 
 ## Header (frontmatter)
 
@@ -149,7 +152,8 @@ Allowed `status` values:
 Nothing is deleted. To retire a note, move it into `archive/` keeping its path, like
 `work/notes/old-idea.md` to `archive/work/notes/old-idea.md`. To bring it back, move it
 out again. Archiving a subfolder's main note moves the whole subfolder. Git history keeps
-every earlier version.
+every earlier version. If the archive already holds an older copy at the same path, ask
+{{OWNER}} before the new one replaces it. A replaced copy stays in the history.
 
 Archived notes may be out of date, so don't use them for current advice, plans, or
 decisions, and don't copy facts from them into live notes. Only open the archive when

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inParts } from "../src/parts";
+import { inParts, textInParts } from "../src/parts";
 
 const guide = (name: string, body: string) => ({ heading: `# Guide: ${name}`, body });
 // A section of about `size` characters under a `## ` heading.
@@ -57,5 +57,28 @@ describe("cutting get_context results into parts", () => {
 		const line = inParts([guide("A", "y".repeat(500))], 120);
 		for (const part of line) expect(part.length).toBeLessThanOrEqual(120);
 		expect(line.map((p, i) => (i ? p.replace("# Guide: A, continued\n\n", "") : p.replace("# Guide: A\n\n", ""))).join("")).toBe("y".repeat(500));
+	});
+});
+
+describe("cutting a long note into parts for read_note", () => {
+	it("keeps a note that fits in one part as it was", () => {
+		expect(textInParts("---\ntitle: A\n---\n\nShort.", 100)).toEqual(["---\ntitle: A\n---\n\nShort."]);
+	});
+
+	it("cuts at headings, keeps every part within the limit, and joins back exactly", () => {
+		const text = `---\ntitle: A\n---\n\n${Array.from({ length: 10 }, (_, i) => section(`Part ${i}`, 70)).join("")}`;
+		const parts = textInParts(text, 200);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(200);
+		for (const part of parts.slice(1)) expect(part.startsWith("## ")).toBe(true);
+		expect(parts.join("")).toBe(text);
+	});
+
+	it("cuts a long list with no blank lines between its items at an item", () => {
+		const list = `## Log\n\n${Array.from({ length: 20 }, (_, i) => `- Entry ${i} ${"z".repeat(30)}.`).join("\n")}\n`;
+		const parts = textInParts(list, 150);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(150);
+		for (const part of parts.slice(1)) expect(part.startsWith("- Entry")).toBe(true);
+		expect(parts.join("")).toBe(list);
 	});
 });

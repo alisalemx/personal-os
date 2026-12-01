@@ -30,6 +30,12 @@ describe("where a sign-in may return to", () => {
 		}
 	});
 
+	it("allows Antigravity only once its host is added", () => {
+		const callback = "https://antigravity.google/oauth-callback";
+		expect(isAllowedRedirect(env, callback)).toBe(false);
+		expect(isAllowedRedirect({ ...env, ALLOWED_REDIRECT_HOSTS: "claude.ai,claude.com,antigravity.google" }, callback)).toBe(true);
+	});
+
 	it("refuses anything else", () => {
 		for (const bad of [
 			"https://evil.example/callback",

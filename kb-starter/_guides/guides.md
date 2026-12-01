@@ -10,9 +10,11 @@ There are two kinds:
 
 - **A folder guide** shares a folder's path and says how to write notes there.
   `_guides/work/projects.md` is the guide for `work/projects/`. `create_note` returns it
-  whenever a note is made in that folder.
+  when a note is made in that folder, unless Claude already has the current version.
 - **A topic guide** is named for a kind of work that isn't tied to one folder, like
-  `_guides/writing.md`, and loads by that name.
+  `_guides/writing.md`, and loads by that name. Related guides can share a folder: the one
+  named after it, `_guides/writing/writing.md`, still loads as `writing`, and the others as
+  `writing/emails` and so on.
 
 ## The header
 

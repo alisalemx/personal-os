@@ -99,6 +99,10 @@ fi
 # Shows Claude Code the project note for the repo a session starts in.
 /bin/bash "$WORKSPACE/scripts/claude-hooks.sh" || true
 
+# Sets up the Personal OS plugin in Antigravity, on a Mac that has it, and the hook that
+# loads the owner's about/ notes and the repo's project note at the start of every Antigravity session.
+/bin/bash "$WORKSPACE/scripts/antigravity-setup.sh" || true
+
 # Stop any running job first so the one-off sync below can't overlap with it.
 launchctl bootout "gui/$(id -u)/$SYNC_LABEL" 2>/dev/null || true
 

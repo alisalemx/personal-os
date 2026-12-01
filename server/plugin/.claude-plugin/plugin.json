@@ -1,7 +1,7 @@
 {
   "name": "personal-os",
   "displayName": "Personal OS",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tells Claude when to use your Personal OS knowledge base and to load its rules. Pairs with your Personal OS connector.",
   "author": {
     "name": "The Personal OS authors"

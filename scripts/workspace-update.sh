@@ -13,6 +13,10 @@
 # GitHub doesn't have. Offline runs skip quietly. setup.sh isn't re-run, so a change to the
 # launchd job itself still needs setup.sh run once on each Mac.
 #
+# A hold by uncommitted changes that lasts over an hour sends one notification. The log says
+# so on every run, but nobody reads it, and a workspace left behind runs older scripts, and a
+# deploy from it drops newer work.
+#
 # The fetch runs under a time limit (limit.sh), since a connection that dropped without
 # either side noticing would otherwise wait forever and hold up every sync after it.
 
@@ -23,28 +27,57 @@ export GIT_TERMINAL_PROMPT=0
 # How long one call to GitHub may take, in seconds. kb-sync.sh passes its own limit down.
 NET_LIMIT="${PERSONAL_OS_NET_LIMIT:-300}"
 
+# The notes sync keeps its state in kb/.git, where it's never committed.
+STATE_DIR="$WORKSPACE/kb/.git"
+# How long a repo can stay held back before the notification, in minutes.
+HELD_MINUTES="${PERSONAL_OS_HELD_MINUTES:-60}"
+
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 [ "$AUTO_UPDATE" = "yes" ] || exit 0
+
+# A notification, under a time limit so it can't hold up the sync.
+say() {
+	/bin/bash "$WORKSPACE/scripts/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Personal OS sync"' -e 'end run' "$1" >/dev/null 2>&1
+}
+
+# The marker's first line is when the hold started, and "notified" is added once the
+# notification has gone out, so there's one until the workspace catches up.
+MARKER="$STATE_DIR/personal-os-update-held"
+held_back() {
+	local since
+	[ -d "$STATE_DIR" ] || return 0
+	[ -f "$MARKER" ] || date +%s > "$MARKER"
+	grep -qx notified "$MARKER" && return 0
+	since="$(head -n 1 "$MARKER")"
+	[ $(( $(date +%s) - since )) -ge $(( HELD_MINUTES * 60 )) ] || return 0
+	echo notified >> "$MARKER"
+	log "Sent a notification: $1"
+	say "$1"
+}
 
 # The update can replace this file. Bash reads a group in braces whole before running it,
 # so the rest still runs as it was written.
 {
 	dir="$WORKSPACE"
-	[ "$(git -C "$dir" symbolic-ref -q --short HEAD)" = "$BRANCH" ] || exit 0
+	# Any other reason to leave the workspace alone ends a hold. Being offline doesn't, so a
+	# hold still counts from when it started after a dropped connection.
+	[ "$(git -C "$dir" symbolic-ref -q --short HEAD)" = "$BRANCH" ] || { rm -f "$MARKER"; exit 0; }
 	/bin/bash "$WORKSPACE/scripts/limit.sh" "$NET_LIMIT" git -C "$dir" fetch -q origin "$BRANCH" 2>/dev/null
 	status=$?
 	if [ "$status" -eq 124 ]; then
 		log "Workspace update skipped: the fetch from GitHub was still going after $NET_LIMIT seconds, so it was stopped."
 	fi
 	[ "$status" -eq 0 ] || exit 0
-	git -C "$dir" merge-base --is-ancestor HEAD "origin/$BRANCH" || exit 0
-	[ -n "$(git -C "$dir" rev-list "HEAD..origin/$BRANCH")" ] || exit 0
+	git -C "$dir" merge-base --is-ancestor HEAD "origin/$BRANCH" || { rm -f "$MARKER"; exit 0; }
+	[ -n "$(git -C "$dir" rev-list "HEAD..origin/$BRANCH")" ] || { rm -f "$MARKER"; exit 0; }
 
 	if ! git -C "$dir" diff --quiet HEAD --; then
 		log "Workspace update skipped: uncommitted changes in $dir."
+		held_back "The Personal OS folder has been behind GitHub for over an hour because of uncommitted changes. This Mac runs older sync scripts, and a deploy from it would drop newer work. Ask Claude Code to check the folder."
 		exit 0
 	fi
+	rm -f "$MARKER"
 
 	before="$(git -C "$dir" rev-parse HEAD)"
 	if err="$(git -C "$dir" merge -q --ff-only "origin/$BRANCH" 2>&1)"; then

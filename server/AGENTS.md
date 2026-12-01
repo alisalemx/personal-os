@@ -21,8 +21,10 @@ tell whether a description is still accurate, so check those against the code yo
 ## What the server may write
 
 The server writes notes in the template folders (live or archived), the files beside
-them, guides and `CONVENTIONS.md` (body edits through `edit_note`), and templates (new
-folders and fields, add-only). Keep it to those. It must never change `_skills/`,
+them, guides (body edits through `edit_note`), and templates (new folders and fields,
+add-only). Keep it to those. It never writes `CONVENTIONS.md` to the main branch: a change
+to it goes on a `review/` branch with a pull request, and the owner's merge is what puts it
+on main (`src/AGENTS.md`, under "Rules and guides"). It must never change `_skills/`,
 `AGENTS.md`, `README.md`, or Obsidian's settings in the notes repo, and putting one back
 to an earlier version counts as a change. Claude Code on the Mac runs those skills and
 follows those files, and it can run commands there, while nothing holds a change to them
@@ -38,12 +40,13 @@ writes.
 A path that Claude gives is checked where it comes in: `cleanPath`, then
 `requireNotePath` or, in `edit_note`, the checks for a guide and the rules file. A tool
 that gets its paths any other way, like from a commit or from the repo's file list,
-checks them with `isManagedPath` in `src/undo.ts` before it writes. `read_note` reads
+checks them with `isManagedPath` in `src/undo.ts` before it writes. It's true only for what
+the server may write to the main branch, so it leaves out `CONVENTIONS.md`. `read_note` reads
 further than this list, since it opens any Markdown file by path.
 
-The server also never writes a file named `agents.md`, `claude.md`, `claude.local.md`, or
-`agents.override.md`, in any folder and in any capitals. Claude Code and Codex on the Mac
-read a file with one of those names as instructions for its folder, with no approval
+The server also never writes a file named `agents.md`, `claude.md`, `claude.local.md`,
+`agents.override.md`, or `gemini.md`, in any folder and in any capitals. Claude Code, Codex,
+and Antigravity on the Mac read a file with one of those names as instructions for its folder, with no approval
 step, as soon as a session opens any file there. `isInstructionName` in `src/notes.ts`
 holds the list. `requireNotePath` refuses such a path unless the note is only being read.
 `newNote` and `checkNewFolder` refuse to create one, with a hint to pick another file
@@ -52,29 +55,39 @@ it alone and says which notes still point at the old path (`planMove` in `src/mo
 
 ## Matched by the Mac scripts
 
-Four values here are also written in the workspace's scripts. Change them together.
+Five values here are also written in the workspace's scripts. Change them together.
 
 - The commit author, `Claude (<KB_NAME>)` in `src/github.ts`, is `SERVER_AUTHOR` in
   `../scripts/config.sh`. The Mac uses it to tell a change made through Claude from an
   edit made on a Mac. Both are built from `KB_NAME`, so `KB_NAME` in `wrangler.jsonc` and
   in `personal-os.config` must be the same. If they differ, changes to the owner's AI
-  instructions and to `CONVENTIONS.md` made through Claude stop being held.
+  instructions made through Claude stop being held, and the Mac's check that the server
+  never commits `CONVENTIONS.md` to main stops working.
+- `REVIEW_PREFIX` and `FLAGGED` in `src/review.ts` are the same names in
+  `../scripts/reviews.sh`, and `../scripts/agent-rules.sh` looks for `review/flagged-` too.
+  The Mac finds open pull requests from the branch names alone, so if they differ, one sends
+  no notification and no reminder.
 - `ARCHIVE_NOTICE` in `src/notes.ts` is `NOTICE` in `../scripts/archive-banners.sh`, the
   wording of the banner on archived notes.
 - `INSTRUCTION_NAMES` in `src/notes.ts` is `INSTRUCTION_FILES` in
   `../scripts/kb-sync.sh`, which sends a notification if a file with one of those names
   ever arrives through Claude.
-- `CHECK_TRAILER` in `src/rulescheck.ts` is `CHECK_TRAILER` in `../scripts/agent-rules.sh`
-  and `../scripts/notes-rules.sh`, the commit trailer with Clef's verdict on a held change.
-  The scripts also read its format (`<path> flagged`, `clear`, or `not checked`, then the
+- `CHECK_TRAILER` in `src/rulescheck.ts` is `CHECK_TRAILER` in `../scripts/agent-rules.sh`,
+  the commit trailer with Clef's verdict on a held change to the AI instructions. The
+  script also reads its format (`<path> flagged`, `clear`, or `not checked`, then the
   scores in brackets), and `AI_INSTRUCTIONS` is `NOTE_PATH` in `agent-rules.sh`. If any of
   them differ, a flagged change gets the ordinary notification.
 
 ## Deploying
 
-Deploy with `npm run deploy`, never `npx wrangler deploy`. It runs the type check, the
-tests, the migrations, and the saved search questions first, and stops if one fails.
+Deploy with `npm run deploy`, never `npx wrangler deploy`. It checks the installed
+packages against `package-lock.json`, then runs the type check, the tests, the migrations, and the saved search questions first, and stops if one fails.
 `.claude/settings.json` blocks the direct command for Claude.
+
+A deploy bundles whatever is in `node_modules`, and the sync can pull a new
+`package-lock.json` without installing it, so `scripts/check-packages.mjs` stops a deploy
+from older packages, which could bring a fixed vulnerability back. Run `npm install` when it
+does.
 
 The first deploy on a new Cloudflare account is `npm run first-deploy`. It creates the
 Vectorize index and its `folder` metadata index (deploys don't create those), deploys,
@@ -90,7 +103,15 @@ Secrets are set with `npx wrangler secret put <NAME>`:
 | `GITHUB_CLIENT_ID`      | GitHub OAuth app, callback `<PUBLIC_URL>/callback`                |
 | `GITHUB_CLIENT_SECRET`  | Same OAuth app                                                    |
 | `COOKIE_ENCRYPTION_KEY` | Random, like the output of `openssl rand -hex 32`                 |
-| `KB_GITHUB_TOKEN`       | Fine-grained token: only the notes repo, Contents read and write |
+| `KB_GITHUB_TOKEN`       | Fine-grained token: only the notes repo, Contents and Pull requests read and write |
+
+## Package vulnerabilities
+
+Turn on Dependabot alerts for your copy of this repo (GitHub → Settings → Advanced
+Security), since a copy doesn't inherit the setting. GitHub then emails you when a package
+here has a known vulnerability. To fix one, run `npm audit fix`, then `npm run deploy`,
+which stops if the update broke a check. Ask the owner before `npm audit fix --force`, since
+it moves packages to versions that can break the server.
 
 ## The plugin
 
@@ -101,6 +122,10 @@ server doesn't list, search, or serve the owner's own skills in `_skills/`.
 - The plugin doesn't bundle the connector. The connector is added once in claude.ai
   under Customize → Connectors, which covers every device, Cowork, and Claude Code.
   Bundling it too would duplicate every tool and sign-in there.
+- Don't also install the plugin in Claude Code itself (`claude plugin install`). A local
+  install takes precedence over the one synced from claude.ai and never updates with it.
+- Antigravity uses the same skill through a link (`../scripts/antigravity-setup.sh`), so word
+  it for any assistant.
 - The workspace repo is also a plugin marketplace (`../.claude-plugin/marketplace.json`),
   so the plugin updates from GitHub. It's added once in Customize → Plugins → Add
   marketplace, with the owner's copy of the repo.
@@ -144,9 +169,13 @@ doesn't have as text, so a new number parameter accepts text too (`z.coerce.numb
   can't turn into an error once it's committed. Keep it that way: after a write has gone
   through, nothing should be able to turn the result into an error.
 - Claude Code saves a tool result over 50,000 characters to a file and shows Claude only
-  the start of it, so `get_context` returns a long result in parts (`src/parts.ts`). The
-  other tools return everything in one result, and `get_started` grows with
+  the start of it, so `get_context` and `read_note` return a long result in parts
+  (`src/parts.ts`). The other tools return one result, and `get_started` grows with
   `CONVENTIONS.md` and the `about/` notes.
+- D1 bills by rows read, and Workers Free stops reads for the day at its limit. A query that
+  can't use an index reads the whole table, so check a new query's `rows_read`, and replay
+  only a sample of the search log. When D1 can't be read, `get_started` still works without
+  the index. Anything new that reads D1 should do the same where it can.
 - Files are capped at 20 MB (`MAX_FILE_BYTES` in `src/files.ts`). On Workers Free,
   requests get about 10 ms of CPU, so keep file bytes out of JavaScript: don't decode,
   loop over, or `JSON.stringify` them.

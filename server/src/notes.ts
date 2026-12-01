@@ -128,11 +128,11 @@ export function cleanPath(input: string): string {
 
 export const isArchived = (path: string) => path.startsWith(`${ARCHIVE}/`);
 
-// Claude Code and Codex on the owner's Mac read a file with one of these names as instructions for its
-// folder, as soon as a session opens any file there. The Mac's disk ignores capitals, so agents.md
-// counts as AGENTS.md. Nothing holds a change to such a file for the owner's approval, so the server
-// never writes one, in any folder.
-const INSTRUCTION_NAMES = new Set(["agents.md", "claude.md", "claude.local.md", "agents.override.md"]);
+// Claude Code, Codex, and Antigravity on the owner's Mac read a file with one of these names as
+// instructions for its folder, as soon as a session opens any file there. The Mac's disk ignores
+// capitals, so agents.md counts as AGENTS.md. Nothing holds a change to such a file for the owner's
+// approval, so the server never writes one, in any folder.
+const INSTRUCTION_NAMES = new Set(["agents.md", "claude.md", "claude.local.md", "agents.override.md", "gemini.md"]);
 
 /** Would the Mac read this file as instructions for an AI agent? */
 export const isInstructionName = (path: string) => INSTRUCTION_NAMES.has(path.split("/").pop()!.toLowerCase());
@@ -143,7 +143,7 @@ export function refuseInstructionName(path: string): void {
 	const name = path.split("/").pop()!;
 	const other = `${name.toLowerCase().split(".")[0]}-notes`;
 	throw new UserError(
-		`A note can't be called ${name}. On ${names.owner}'s Mac, Claude Code reads a file with that name as instructions for its folder, so ${names.kb} never writes one. Nothing was changed. For a new note, keep the title and give another file_name, like ${other}. A note that already has this name has to be renamed on the Mac first.`,
+		`A note can't be called ${name}. On ${names.owner}'s Mac, AI agents read a file with that name as instructions for its folder, so ${names.kb} never writes one. Nothing was changed. For a new note, keep the title and give another file_name, like ${other}. A note that already has this name has to be renamed on the Mac first.`,
 	);
 }
 
@@ -164,6 +164,23 @@ export function folderOf(path: string, schema: Schema): string {
 /** Is this path a note in one of the schema folders (live or archived)? */
 export function isNotePath(path: string, schema: Schema): boolean {
 	return path.endsWith(".md") && folderOf(path, schema) !== "";
+}
+
+/**
+ * Notes per folder, live and archived, counted from the repo's file list. The index counts the same
+ * paths (`folderCounts` in search.ts); get_started uses this when the index can't be read.
+ */
+export function countNotes(paths: Iterable<string>, schema: Schema): { folder: string; archived: number; n: number }[] {
+	const counts = new Map<string, { folder: string; archived: number; n: number }>();
+	for (const path of paths) {
+		if (!isNotePath(path, schema)) continue;
+		const folder = folderOf(path, schema);
+		const archived = isArchived(path) ? 1 : 0;
+		const count = counts.get(`${archived}:${folder}`) ?? { folder, archived, n: 0 };
+		count.n++;
+		counts.set(`${archived}:${folder}`, count);
+	}
+	return [...counts.values()];
 }
 
 /**
@@ -350,7 +367,8 @@ export async function loadSchema(repo: Repo, tree: TreeMap): Promise<Schema> {
 // How-to guides for a kind of work, in the KB's `_guides/` folder. A guide named after a
 // folder (`_guides/work/projects.md`) is that folder's guide. They load on demand, not in get_started.
 
-export type Guide = { name: string; path: string; title: string; description: string; body: string };
+/** `version` is the guide file's blob sha, so it changes exactly when the file does. */
+export type Guide = { name: string; path: string; title: string; description: string; body: string; version: string };
 export type Guides = Map<string, Guide>;
 
 const GUIDE_PATH = /^_guides\/((?:[a-z0-9-]+\/)*[a-z0-9-]+)\.md$/;
@@ -359,23 +377,70 @@ const guideCache = new Map<string, Note>(); // by blob sha
 /** A guide the server may edit. One named like an instructions file is left to the Mac. */
 export const isGuidePath = (path: string) => GUIDE_PATH.test(path) && !isInstructionName(path);
 
+/**
+ * The name get_context loads a guide by: its path in `_guides/` without `.md`. A guide named after
+ * its own folder, like `_guides/writing/writing.md`, takes the folder's name (`writing`), the way a
+ * subfolder's main note stands for the subfolder. A guide already at that name
+ * (`_guides/writing.md`) keeps it, so neither hides the other.
+ */
+export function guideName(path: string, tree: { has(path: string): boolean }): string | undefined {
+	const m = path.match(GUIDE_PATH);
+	if (!m) return undefined;
+	const parts = m[1].split("/");
+	if (parts.length > 1 && parts[parts.length - 1] === parts[parts.length - 2]) {
+		const folder = parts.slice(0, -1).join("/");
+		if (!tree.has(`_guides/${folder}.md`)) return folder;
+	}
+	return m[1];
+}
+
+/** The guide version Claude sees and sends back: the start of the file's blob sha. */
+export const guideVersion = (guide: Guide) => guide.version.slice(0, 12);
+
+/**
+ * What a create returns about each folder's guide. Claude sends back the guide versions it has in
+ * context (`loaded`). A guide whose current version is among them gets a one-line reminder to check
+ * the note against it. Any other guide comes in full, with its version, since it's new to the
+ * conversation or changed since Claude loaded it: placement and shape matter most for a new note.
+ */
+export function guideAfterCreate(guides: Guides, folders: string[], loaded: readonly string[] = []): string {
+	const have = loaded.map((v) => v.trim().toLowerCase()).filter((v) => /^[0-9a-f]{7,40}$/.test(v));
+	return [...new Set(folders)]
+		.flatMap((f) => (guides.has(f) ? [guides.get(f)!] : []))
+		.map((g) =>
+			have.some((v) => g.version.startsWith(v))
+				? `\n\nYou have the ${g.name}/ guide (guide version ${guideVersion(g)}). Check what you just wrote against it and fix anything that doesn't fit. If it's no longer in your context, load it again with get_context "${g.name}".`
+				: `\n\nThe ${g.name}/ guide (guide version ${guideVersion(g)}${have.length ? ", sent in full because it's not a version you gave: it's new to this conversation or changed since you loaded it" : ""}). Check what you just wrote against it and fix anything that doesn't fit:\n\n${g.body}`,
+		)
+		.join("");
+}
+
+/** What an edit or a move returns about each folder's guide: a pointer, since the note's shape is set. */
+export function guidePointer(guides: Guides, folders: string[]): string {
+	const guided = [...new Set(folders)].filter((f) => guides.has(f));
+	return guided.length
+		? `\n\n${guided.map((f) => `${f}/`).join(", ")} ${guided.length === 1 ? "has a guide" : "have guides"}. If you haven't loaded ${guided.length === 1 ? "it" : "them"} in this conversation, call get_context with ${guided.map((f) => `"${f}"`).join(", ")} and check this change against ${guided.length === 1 ? "it" : "them"}.`
+		: "";
+}
+
 export async function loadGuides(repo: Repo, tree: TreeMap): Promise<Guides> {
 	const guides: Guides = new Map();
 	await Promise.all(
 		[...tree].map(async ([path, sha]) => {
-			const m = path.match(GUIDE_PATH);
-			if (!m) return;
+			const name = guideName(path, tree);
+			if (!name) return;
 			let note = guideCache.get(sha);
 			if (!note) {
 				note = parseNote(await repo.blob(sha));
 				guideCache.set(sha, note);
 			}
-			guides.set(m[1], {
-				name: m[1],
+			guides.set(name, {
+				name,
 				path,
-				title: str(note.fields.title) || m[1],
+				title: str(note.fields.title) || name,
 				description: str(note.fields.description),
 				body: note.body,
+				version: sha,
 			});
 		}),
 	);
@@ -514,6 +579,40 @@ export function editBody(
 			return [...lines.slice(0, s.start), ...merged, ...lines.slice(s.end)].join("\n").trim();
 		}
 	}
+}
+
+export type BodyEdit = { mode: EditMode; content?: string; section?: string; find?: string };
+
+/** An edit as the commit message and the reply name it, like replace_section "Timeline". */
+const editLabel = (edit: BodyEdit) => (edit.section ? `${edit.mode} "${edit.section}"` : edit.mode);
+
+/**
+ * Apply edits in order, each to the body as the ones before it left it, so a batch can rename a
+ * heading and then add to it. All or nothing: the first edit that fails stops the batch with an
+ * error naming it, and nothing is written. A half-done restructure would leave Claude editing a
+ * note it no longer has the version of.
+ */
+export function editBodyAll(body: string, edits: BodyEdit[]): string {
+	return edits.reduce((current, edit, i) => {
+		try {
+			// replace_text with no content removes the passage. Any other mode without content would
+			// empty a section or the whole body, so it's refused.
+			if (edit.mode !== "replace_text" && edit.content === undefined) throw new UserError(`${edit.mode} needs content.`);
+			return editBody(current, edit.mode, edit);
+		} catch (e) {
+			if (!(e instanceof UserError) || edits.length === 1) throw e;
+			throw new UserError(
+				`Edit ${i + 1} of ${edits.length} (${editLabel(edit)}) failed: ${e.message} Nothing was saved. Each edit works on the note as the edits before it left it. Fix that edit and send the whole list again with the same version.`,
+			);
+		}
+	}, body);
+}
+
+/** What an edit changed, for its commit message and reply: the edits, with a count when there are several, then the fields. */
+export function describeEdit(edits: BodyEdit[], fields?: Record<string, unknown>): string {
+	const labels = edits.map(editLabel);
+	const body = labels.length > 1 ? `${labels.length} edits (${labels.join(", ")})` : labels[0];
+	return [body, fields && `fields ${Object.keys(fields).join(", ")}`].filter(Boolean).join(", ");
 }
 
 // ---------- Changing the shape ----------

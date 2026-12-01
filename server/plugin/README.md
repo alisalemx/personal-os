@@ -13,6 +13,9 @@ It doesn't include the connector on purpose. You add your connector once in clau
 connection works in regular chats, on the phone, in Cowork, and in Claude Code. A second
 copy inside the plugin would only duplicate every tool in Cowork and Claude Code.
 
+Antigravity on the Mac uses this same skill, through a link that
+`scripts/antigravity-setup.sh` makes.
+
 The plugin installs from your own copy of this repo, which is also a plugin marketplace
 (`.claude-plugin/marketplace.json` at the top). After changing the skill, bump `version`
 in `.claude-plugin/plugin.json`. The server's `AGENTS.md` has the rest, under

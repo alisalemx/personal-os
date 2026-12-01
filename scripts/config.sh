@@ -20,6 +20,9 @@ AUTO_UPDATE="${AUTO_UPDATE:-no}"
 # Commits made through the server carry this author (COMMIT_AUTHOR_NAME in
 # server/wrangler.jsonc). The Mac tells changes made through Claude apart by it.
 SERVER_AUTHOR="Claude ($KB_NAME)"
+# Whether Antigravity is on this Mac. Its app, command line, and IDE each keep their own folder
+# (~/.gemini/antigravity, antigravity-cli, antigravity-ide).
+has_antigravity() { ls -d "${1:-$HOME/.gemini}"/antigravity* >/dev/null 2>&1; }
 # The launchd job's name, and its log.
 SYNC_LABEL="${SYNC_LABEL:-com.personal-os.sync}"
 SYNC_LOG="$HOME/Library/Logs/personal-os-sync.log"

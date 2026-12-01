@@ -5,3 +5,4 @@ kb/
 personal-os.config
 
 .DS_Store
+.wrangler/

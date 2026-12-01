@@ -8,7 +8,7 @@
   // Secrets (set with `npx wrangler secret put <NAME>`):
   //   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET  GitHub OAuth app used for sign-in
   //   COOKIE_ENCRYPTION_KEY                    random key for the sign-in cookies
-  //   KB_GITHUB_TOKEN                          fine-grained token, contents read/write on the notes repo only
+  //   KB_GITHUB_TOKEN                          fine-grained token, contents and pull requests read/write on the notes repo only
   "vars": {
     // Fill these in before the first deploy. README.md says where each one comes from.
     "OWNER_NAME": "Sam",
@@ -20,6 +20,7 @@
     "ALLOWED_GITHUB_IDS": "0",
     "ALLOWED_GITHUB_LOGINS": "your-github-login",
     // Where a sign-in may return to, besides localhost: Claude on the web, desktop, and phone.
+    // To use Antigravity too, add antigravity.google.
     "ALLOWED_REDIRECT_HOSTS": "claude.ai,claude.com",
     // Commits made through Claude are signed "Claude (<KB_NAME>)", with your GitHub noreply
     // address: https://github.com/settings/emails

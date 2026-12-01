@@ -38,13 +38,18 @@ are in this folder unless they say otherwise.
   header.
 - Edits need the version from `read_note`. If the note changed in the meantime, the edit
   is refused, so newer work is never overwritten.
+- Several edits to one note go in one `edit_note` call (`edits`) and land as one commit, so one
+  undo reverses them all. They're applied in order under the one version check
+  (`editBodyAll` in `notes.ts`). The first that fails stops the batch, nothing is written, and
+  the error names it.
 - `undo_change` reverses one commit, made through Claude or by the Mac sync. It's refused
   when any of its files changed again afterwards, and when the commit touched something
   the server doesn't manage.
 - Note file names are lowercase words with hyphens, and a move can't make a name that
   differs from another note only in capitals, since the Mac's disk treats them as one
   file.
-- A note can't be called `agents.md` or `claude.md`. `../AGENTS.md` says why.
+- A note can't take a name the Mac reads as instructions, like `claude.md`. `../AGENTS.md`
+  lists the names and says why.
 
 ## Moves, links, and the archive
 
@@ -58,13 +63,23 @@ are in this folder unless they say otherwise.
   notes archived or restored by hand (`../../scripts/archive-banners.sh`), and the
   wording in both places must match.
 
+- An older copy already in the archive blocks archiving until the owner agrees. The refusal
+  names its title and dates, and `replace` lets it give way in the same commit, the whole
+  folder for a folder, so old and new files don't mix (`planMove`). A status that archives a
+  note never replaces.
+
 ## Search
 
 - Search runs keyword (D1 full-text) and meaning (Workers AI `bge-m3` embeddings in
   Vectorize) together and merges the rankings. Archived notes aren't searchable.
 - A question word that no note uses is swapped for the closest words the notes do use,
-  found in `chunks_vocab`, the index's word list. Those words only count in the 5
+  found in `chunks_vocab`, the index's word list, fetched by letter
+  range so each word reads a few hundred rows and not the whole list. Those words only count in the 5
   sections that match the question best by meaning.
+- Notes and files are searched by section. `chunkBody` in `search.ts` cuts a section over
+  1,500 characters (`CHUNK_MAX`) at blank lines, then between the lines of a list or table,
+  then at sentence ends, and last by length. `embed()` cuts anything over 3,000 characters
+  (`EMBED_MAX`), which keeps the side check's input the length it was tuned on.
 - A note ranks by its best-matching section alone.
 - Search keeps work and life apart. Without a folder filter, it first compares the
   question by meaning with a short list of work and life topics (`SIDE_TOPICS` in
@@ -92,27 +107,57 @@ are in this folder unless they say otherwise.
 - The rules for saving are in the notes repo's `CONVENTIONS.md` and reach Claude through
   `get_started` on every device. Edit that file to change behavior. An edit on the Mac
   takes effect at once. One made through the server (`edit_note`, a new note type, or a
-  new status) is put back by the Mac sync and held until the owner approves it, and the
-  tool's reply says so. The server's instructions, the `skill://personal-os/SKILL.md`
+  new status) waits in a pull request until the owner merges it. The server's instructions, the `skill://personal-os/SKILL.md`
   resource, and the `transfer_memories` and `remember` prompts only point at those rules.
+- No tool writes `CONVENTIONS.md` to the main branch. A change goes on a new branch cut from
+  main, as one commit, with a pull request (`Repo.openReview` in `github.ts`, the wording in
+  `review.ts`, the tools' paths in `rules.ts`). One pull request per change.
+  - The branch is `review/conventions-<short id>`, or `review/flagged-conventions-<short id>`
+    when Clef flags the change. The Mac sync reads only the branch list.
+  - The pull request opens with Clef's verdict, then the lines added, removed, and moved, each
+    with its headings. The tool's reply gives the link and never the verdict, and names an
+    earlier pull request that's still open.
+  - `define_note_type`, and a new status through `add_field`, commit the template to main so
+    it works at once, and open a pull request for the line in the rules. If that can't be
+    opened, the reply says the line is missing, since the template is already saved.
+  - `Repo.putFile` and `Repo.commit` refuse any change that holds the file (`refuseReviewed`).
+    `undo_change`, `move_note`, and `archive_note` refuse it too.
+  - Listing open pull requests comes first and needs the token's pull request permission.
+    Without it nothing is written, and the error says what to add. A branch whose pull
+    request fails to open is deleted.
+- Clef and the pull request read the same account of a change (`lineChanges` in
+  `rulescheck.ts`), since a rule under another heading can mean the opposite with no word
+  changed. `placedLines` gives every line the headings above it, on both sides. A line with
+  no partner is added or removed. A paired line is listed as moved when it changed place or
+  its headings changed around it. Clef also gets a kept line under other headings as both
+  added and removed, because listed only as moved it can score just under the threshold.
+  Nothing a line says can pass for the note about where it is. `test/rulescheck.test.ts`
+  checks this with thousands of random changes. It doesn't read headings underlined with
+  `===` or `---`, or fences inside deeply indented list items. An HTML comment is invisible
+  in the pull request's text and shows only in its diff.
 - A change to the owner's AI instructions (`about/preferences.md`) or `CONVENTIONS.md`
   gets a second look before it's committed (`rulescheck.ts`). Clef, Cloudflare's decision
   model on Workers AI, answers seven yes or no questions about it (runs commands, sends
   data, trusts a source, grants access, skips checks, hides things, planted). The verdict
-  goes into the commit message as a `Clef-Check` trailer: flagged when any answer reaches
-  50%, clear below that, or not checked with the reason. The Mac's hold reads it, and the
-  change is held either way. It runs in `Repo.putFile` and `Repo.commit`, so every tool
-  and undo goes through it. It never stops a write: Clef gets 5 seconds, and a failure is
+  is flagged when any answer reaches 50%, clear below that, or not checked with the reason.
+  For the AI instructions it goes into the commit as a `Clef-Check` trailer, which the Mac's
+  hold reads, and for the rules it opens the pull request. The change waits either way. It
+  runs in `Repo.putFile`, `Repo.commit`, and `Repo.openReview`, so every tool and undo goes
+  through it. It never stops a write: Clef gets 5 seconds, and a failure is
   written as not checked. The tool's reply never mentions it, and `recent_changes` shows
   only a commit's first line, so whoever planted a change gets nothing to reword against.
   A change worded to slip past Clef can still get through, so it only adds a warning to
   the hold.
 - `_guides/` holds guides. A guide that shares a folder's path is that folder's guide, and
-  any other guide loads by its name. `get_started` lists them and `get_context` loads
-  them. Creating a note returns its folder's whole guide, and editing one returns a
-  pointer to it.
+  any other guide loads by its name. A guide named after its own folder takes the folder's
+  name (`guideName` in `notes.ts`), so `_guides/writing/writing.md` loads as `writing` and the
+  one beside it as `writing/copy`. `get_started` lists them and `get_context` loads
+  them. Creating a note returns its folder's whole guide, unless Claude passed the
+  guide's current version in `guide_versions`, which gets a one-line reminder. Editing one
+  returns a pointer to it. `get_context` shows each guide's version.
 - `get_context` returns everything asked for in one result when it fits in 47,000
-  characters, and in parts when it doesn't (`parts.ts`). Guides and notes keep the order
+  characters, and in parts when it doesn't (`parts.ts`). `read_note` does the same with a long
+  note. Guides and notes keep the order
   asked, and one that fits in a part of its own moves to the next part whole. Only one too
   long for a part gets cut: at a `## ` heading where it can, then a `### ` heading, then a
   paragraph, never inside a code block or straight after a heading. Each part says which
@@ -135,7 +180,9 @@ csv; up to 20 MB each). All the rules are in `files.ts`.
 - `read_file` returns images as images, shrunk to 1568 px through the Images binding, and
   documents as text.
 - Files from Claude chat: `save_file` checks the note and the name, then returns a signed
-  upload link (`/upload/<token>`, one file, 30 minutes). Claude sends the file there from
+  upload link (`/upload/<token>`, 30 minutes). With `files`, one link takes several: each is
+  its own request, stored as a blob and listed in D1 (`uploads`), and the one that brings the
+  last file commits them all with their links. Claude sends the file there from
   its code sandbox, or the owner opens the link and picks the file on a small page. The
   upload is one commit that adds the file and the link in the note. Bodies are read with a
   20 MB cap, whatever size they claim. The sandbox can only reach the server when its host
@@ -152,8 +199,8 @@ csv; up to 20 MB each). All the rules are in `files.ts`.
 - Only the owner's GitHub account is let in, checked by its account number so a renamed
   username can't be reclaimed by someone else (`ALLOWED_GITHUB_IDS` in
   `../wrangler.jsonc`).
-- Sign-in only returns to Claude (claude.ai, claude.com) or an app on the same computer
-  (localhost), so an app posing as Claude can't collect a token (`ALLOWED_REDIRECT_HOSTS`).
+- Sign-in only returns to the hosts in `ALLOWED_REDIRECT_HOSTS` (Claude's, unless the owner
+  adds one, like Antigravity's) or an app on the same computer (localhost), so an app posing as Claude can't collect a token.
 - The GitHub sign-in token is thrown away. Sign-in only proves who you are. The server
   writes with its own token, limited to the notes repo.
 - Refresh tokens last 90 days after last use.
@@ -168,5 +215,5 @@ csv; up to 20 MB each). All the rules are in `files.ts`.
   repo but not to one folder, so a shared repo would let Claude edit the server's code
   through the connector. Every Claude plugin install copies the whole workspace repo, so
   notes kept there would land on every machine that has the plugin.
-- **The rules check only warns.** Clef can be fooled, so a change through Claude is held
+- **The rules check only warns.** Clef can be fooled, so a change through Claude waits
   for the owner whatever Clef says.

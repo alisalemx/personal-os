@@ -30,15 +30,15 @@ TOO_BIG_MARKER="$KB_DIR/.git/personal-os-sync-too-big"
 export GIT_TERMINAL_PROMPT=0
 SIGN_IN_ERRORS="could not read Username|Authentication failed|Repository not found"
 OFFLINE_ERRORS="Could not resolve host|Failed to connect|Couldn't connect to server|timed out|Network is unreachable"
-# Claude Code and Codex read a file with one of these names, in any capitals, as instructions
-# for the folder it's in. The server refuses to write one (INSTRUCTION_NAMES in
-# server/src/notes.ts). Keep the two lists the same.
-INSTRUCTION_FILES="agents.md claude.md claude.local.md agents.override.md"
+# Claude Code, Codex, and Antigravity read a file with one of these names, in any capitals,
+# as instructions for the folder it's in. The server refuses to write one (INSTRUCTION_NAMES
+# in server/src/notes.ts). Keep the two lists the same.
+INSTRUCTION_FILES="agents.md claude.md claude.local.md agents.override.md gemini.md"
 # How long one call to GitHub may take, in seconds. A connection that dropped without either
 # side noticing would otherwise wait forever. workspace-update.sh uses the same limit.
 export PERSONAL_OS_NET_LIMIT="${PERSONAL_OS_NET_LIMIT:-300}"
 NET_LIMIT="$PERSONAL_OS_NET_LIMIT"
-# How long a whole run may take, in seconds. Longer than the four calls to GitHub a run can
+# How long a whole run may take, in seconds. Longer than the five calls to GitHub a run can
 # make, so a run that's only slow to reach GitHub ends by itself first.
 RUN_LIMIT="${PERSONAL_OS_RUN_LIMIT:-1800}"
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -89,7 +89,7 @@ fi
 
 # Whatever happens below, finish by copying the AI instructions note into the agent
 # files, so an edit reaches them even while offline or stuck on a conflict. Then link the
-# skills kept in the knowledge base into Claude Code.
+# skills kept in the knowledge base into ~/.agents/skills/, Claude Code, and Antigravity.
 trap 'KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/agent-rules.sh"; KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/link-skills.sh"' EXIT
 
 # Log a failure, and notify once it has lasted 10 minutes (5 runs).
@@ -182,7 +182,7 @@ fi
 
 # The guides Claude follows here can be edited through Claude from any device. Say so when
 # that happens, so a change the owner didn't ask for doesn't go unnoticed. A change to
-# CONVENTIONS.md made that way is held instead (notes-rules.sh, below).
+# CONVENTIONS.md made that way waits in a pull request instead (reviews.sh, below).
 # The server refuses to change a skill (_skills/) or a file named like an instructions file
 # (AGENTS.md here, or a note called claude.md in any folder), even by undoing a Mac change.
 # They're watched anyway, since Claude Code on the Mac follows them with no approval step: if
@@ -198,6 +198,10 @@ if [ -n "$before_fetch" ]; then
 	fi
 fi
 
+# A change to the notes rules made through Claude waits in a pull request on GitHub. This
+# notices new ones, and checks that none reached main without one.
+KB_DIR="$KB_DIR" KB_BRANCH="$BRANCH" /bin/bash "$SCRIPTS_DIR/reviews.sh" "$before_fetch"
+
 # Only rebase when something new arrived. Edits saved while this runs (Obsidian autosaves)
 # leave the folder changed, and --autostash sets them aside so they don't stop the rebase;
 # they're committed on the next run.
@@ -207,10 +211,6 @@ if ! git merge-base --is-ancestor "origin/$BRANCH" HEAD && ! err="$(git rebase -
 	notify "A note was changed both on this Mac and through Claude. Ask Claude Code to sync $(basename "$WORKSPACE")/kb."
 	exit 1
 fi
-
-# A change to the notes rules that came through Claude is put back and held for the owner's approval.
-# This runs before the push, so the commit that puts the file back goes out in the same run.
-KB_DIR="$KB_DIR" /bin/bash "$SCRIPTS_DIR/notes-rules.sh"
 
 if [ -n "$(git rev-list "origin/$BRANCH..HEAD" 2>/dev/null)" ]; then
 	err="$(with_limit git push -q origin "$BRANCH" 2>&1)"

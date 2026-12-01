@@ -5,11 +5,28 @@ import { McpServer } from "@modelcontextprotocol/server";
 import skillGuide from "../plugin/skills/personal-os/SKILL.md";
 import { Buffer } from "node:buffer";
 import { z } from "zod";
-import { FILE_TYPES, MAX_FILE_BYTES, checkTarget, cleanFileName, extOf, filePathFor, isFilePath, kindOf, mb, mimeOf, saveFile, uploadLink } from "./files";
+import {
+	FILE_TYPES,
+	MAX_FILES_PER_SET,
+	MAX_FILE_BYTES,
+	checkSet,
+	checkTarget,
+	cleanFileName,
+	extOf,
+	fileNameOf,
+	filePathFor,
+	isFilePath,
+	kindOf,
+	mb,
+	mimeOf,
+	saveFile,
+	setLink,
+	uploadLink,
+} from "./files";
 import { GitHubError, Repo, type FileChange } from "./github";
 import { readCapped } from "./utils";
 import { planMove } from "./move";
-import { inParts } from "./parts";
+import { inParts, PART_CHARS, textInParts } from "./parts";
 import {
 	ABOUT,
 	ARCHIVE,
@@ -20,16 +37,19 @@ import {
 	LISTED_FOLDERS,
 	OWN_FOLDER,
 	UserError,
-	addFieldToTemplate,
-	addFolderToConventions,
-	addStatusToConventions,
 	applyFields,
 	buildTemplate,
 	checkNewFolder,
 	cleanPath,
+	countNotes,
+	describeEdit,
 	editBody,
+	editBodyAll,
 	folderOf,
 	foldersUnder,
+	guideAfterCreate,
+	guidePointer,
+	guideVersion,
 	isArchived,
 	isEntryPath,
 	isGuidePath,
@@ -47,26 +67,26 @@ import {
 	specFor,
 	str,
 	today,
-	type EditMode,
+	type BodyEdit,
 	type Guides,
 	type Schema,
 } from "./notes";
 import {
 	FILE_TYPE,
 	fileText,
-	folderCounts,
-	indexProblems,
 	linkedFrom,
 	listNotes,
-	noteTitles,
 	notesLinkingTo,
 	searchNotes,
 	similarPaths,
+	startingPoint,
 	syncIndex,
 	tokenExpiry,
 	type NoteRow,
 } from "./search";
 import { logOpen, logSearch } from "./searchlog";
+import { refuseReviewedMove } from "./review";
+import { addField, addNoteType, proposeRules } from "./rules";
 import { checkUndo } from "./undo";
 import { names } from "./names";
 
@@ -162,18 +182,23 @@ export function createServer(env: Env): McpServer {
 	};
 
 	// Write results carry the folder's guide, so its rules reach Claude even when it never loaded them:
-	// the whole guide after creating a note (where placement and shape matter most), a pointer otherwise.
-	const guideAfterCreate = (guides: Guides, folders: string[]) =>
-		[...new Set(folders)]
-			.flatMap((f) => (guides.has(f) ? [guides.get(f)!] : []))
-			.map((g) => `\n\nThe ${g.name}/ guide. Check what you just wrote against it and fix anything that doesn't fit:\n\n${g.body}`)
-			.join("");
-	const guidePointer = (guides: Guides, folders: string[]) => {
-		const guided = [...new Set(folders)].filter((f) => guides.has(f));
-		return guided.length
-			? `\n\n${guided.map((f) => `${f}/`).join(", ")} ${guided.length === 1 ? "has a guide" : "have guides"}. If you haven't loaded ${guided.length === 1 ? "it" : "them"} in this conversation, call get_context with ${guided.map((f) => `"${f}"`).join(", ")} and check this change against ${guided.length === 1 ? "it" : "them"}.`
-			: "";
-	};
+	// after a create the whole guide unless Claude says it has that version (guideAfterCreate), after
+	// an edit or a move a pointer (guidePointer).
+	// Sent as text when Claude knows the parameter but its schema doesn't, so text is read as JSON or
+	// as versions separated by commas or spaces.
+	const guideVersions = z
+		.preprocess((value) => {
+			if (typeof value !== "string") return value;
+			try {
+				return JSON.parse(value);
+			} catch {
+				return value.split(/[\s,]+/).filter(Boolean);
+			}
+		}, z.array(z.string()).max(20))
+		.optional()
+		.describe(
+			'The guide version of each folder guide you have in context in this conversation, as get_context or an earlier create shows it, like ["1a2b3c4d5e6f"]. A guide you have then gets a one-line reminder instead of coming in full again. Leave out a guide that\'s no longer in your context.',
+		);
 
 	// One commit that moves the note (and its folder, for a main note) and fixes links to and from it.
 	// `edited` carries a new text for the note, written in the same commit, when it was read at `version`.
@@ -183,10 +208,13 @@ export function createServer(env: Env): McpServer {
 		from: string,
 		to: string,
 		message: string,
-		edited?: { text: string; version: string },
+		opts: { edited?: { text: string; version: string }; replace?: boolean; onConflict?: string } = {},
 	) => {
+		const { edited, replace, onConflict } = opts;
 		let plan: Awaited<ReturnType<typeof planMove>> | undefined;
-		await repo.commit(message, async (current) => {
+		// recent_changes shows only the first line, so it says when an older archived copy gave way.
+		const fullMessage = () => (plan?.replaced.length ? `${message}, replacing the older archived copy` : message);
+		await repo.commit(fullMessage, async (current) => {
 			if (edited && current.get(from) !== edited.version) {
 				throw new UserError("The note changed since you read it. Read it again, then redo the edit on the latest version.");
 			}
@@ -199,17 +227,26 @@ export function createServer(env: Env): McpServer {
 				from,
 				to,
 				date: today(env.TIMEZONE),
+				replace,
+				onConflict,
 			});
 			return plan.changes;
 		});
 		refreshIndex();
-		const { moved, relinked, notRelinked } = plan!;
+		const { moved, relinked, notRelinked, replaced, brokenLinks } = plan!;
 		const others = moved.size - 1;
+		const count = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
 		return [
 			others ? ` Its folder came along (${others} other file${others === 1 ? "" : "s"}).` : "",
+			replaced.length
+				? ` It replaced the older copy that was in the archive (${count(replaced.length)}). That copy is still in the history, and undo_change brings it back.`
+				: "",
+			brokenLinks.length
+				? `\n\nThese linked to files the older copy had and the new one doesn't, so those links now point nowhere:\n${brokenLinks.map((p) => `- ${p}`).join("\n")}`
+				: "",
 			relinked.length ? `\n\nUpdated links to it in:\n${relinked.map((p) => `- ${p}`).join("\n")}` : "",
 			notRelinked.length
-				? `\n\nTell ${names.owner}: these still link to the old path. ${names.kb} doesn't write them, so the links have to be fixed on the Mac:\n${notRelinked.map((p) => `- ${p}`).join("\n")}`
+				? `\n\nTell ${names.owner}: these still link to the old path. A move doesn't change them, so the links have to be fixed on the Mac:\n${notRelinked.map((p) => `- ${p}`).join("\n")}`
 				: "",
 		].join("");
 	};
@@ -274,24 +311,22 @@ export function createServer(env: Env): McpServer {
 				const { repo, tree, schema } = await context();
 				const aboutPaths = [...tree.keys()].filter((p) => isEntryPath(p, ABOUT, schema)).sort();
 				const lifePaths = [...tree.keys()].filter((p) => isEntryPath(p, LIFE, schema)).sort();
-				// life/ notes are only listed by title, so their titles come from the index instead of GitHub.
-				const [conventions, guides, lifeTitles, problems, ...texts] = await Promise.all([
-					tree.has(CONVENTIONS) ? repo.blob(tree.get(CONVENTIONS)!) : Promise.resolve(""),
-					loadGuides(repo, tree),
-					noteTitles(env, lifePaths),
-					indexProblems(env),
-					...aboutPaths.map((p) => repo.blob(tree.get(p)!)),
-				]);
-				const about = texts.map((text, i) => ({ path: aboutPaths[i], text }));
 				const listed = new Map(
 					[...schema.values()]
 						.filter((f) => LISTED_FOLDERS.has(f.type))
 						.map((f) => [f.folder, mainFolders(tree.keys(), schema, f.folder)]),
 				);
-				const [counts, titles] = await Promise.all([
-					folderCounts(env),
-					noteTitles(env, [...listed.values()].flat().map((m) => m.main)),
+				// life/ notes and the listed folders' main notes are named by title, so the titles come from
+				// the index instead of GitHub. Without the index they're named by path.
+				const [conventions, guides, index, ...texts] = await Promise.all([
+					tree.has(CONVENTIONS) ? repo.blob(tree.get(CONVENTIONS)!) : Promise.resolve(""),
+					loadGuides(repo, tree),
+					startingPoint(env, [...lifePaths, ...[...listed.values()].flat().map((m) => m.main)]),
+					...aboutPaths.map((p) => repo.blob(tree.get(p)!)),
 				]);
+				const about = texts.map((text, i) => ({ path: aboutPaths[i], text }));
+				const { titles, problems } = index;
+				const counts = index.counts ?? countNotes(tree.keys(), schema);
 				const count = (folder: string, archived: number) =>
 					counts.find((c) => c.folder === folder && c.archived === archived)?.n ?? 0;
 				const folders = [...schema.values()]
@@ -327,6 +362,11 @@ export function createServer(env: Env): McpServer {
 				const archivedTotal = counts.filter((c) => c.archived).reduce((sum, c) => sum + c.n, 0);
 
 				const notices: string[] = [];
+				if (index.error) {
+					notices.push(
+						`The search index can't be read right now (${index.error}), so search, list_notes, read_file, and moving or archiving notes will fail until it's back. Reading a note by its path, editing, creating notes, and get_context still work. Tell ${names.owner}, and find notes through the folder overview below.`,
+					);
+				}
 				const inbox = schema.has("inbox") ? count("inbox", 0) : 0;
 				if (inbox > 0) notices.push(`The inbox has ${inbox} item(s) waiting to be sorted.`);
 				const expiry = repo.tokenExpiry ?? (await tokenExpiry(env));
@@ -347,7 +387,7 @@ export function createServer(env: Env): McpServer {
 					`\n## Load when needed\nCall get_context with any of these names. Always load a folder's guide before writing in that folder.\n${
 						[
 							...[...guides.values()].map((g) => `- "${g.name}": ${g.title} guide. ${g.description}`.trim()),
-							...lifePaths.map((p) => `- "${p}": ${lifeTitles.get(p) || p} (personal, load only when the conversation needs it)`),
+							...lifePaths.map((p) => `- "${p}": ${titles.get(p) || p} (personal, load only when the conversation needs it)`),
 						].join("\n") || "(Nothing yet.)"
 					}`,
 					`\n## Rules\n${conventions.trim()}`,
@@ -362,7 +402,7 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Load a guide or personal note",
 			description:
-				`Load context that get_started lists under "Load when needed": a folder's guide (how to write notes there and where to look for context), or a note about ${names.owner}'s personal life from life/. Always load a folder's guide before creating or editing notes in that folder. Load a personal note only when the conversation needs it. A result too long for one call comes in parts, and each part says how to load the next.`,
+				`Load context that get_started lists under "Load when needed": a folder's guide (how to write notes there and where to look for context), or a note about ${names.owner}'s personal life from life/. Always load a folder's guide before creating or editing notes in that folder. Load a personal note only when the conversation needs it. Each guide shows its guide version: pass it to create_note or save_notes in guide_versions. A result too long for one call comes in parts, and each part says how to load the next.`,
 			inputSchema: z.object({
 				names: z
 					.array(z.string())
@@ -395,15 +435,17 @@ export function createServer(env: Env): McpServer {
 				const items = await Promise.all(
 					names.map(async (raw) => {
 						const name = raw.trim().replace(/^_guides\//, "").replace(/\.md$/, "").replace(/\/$/, "");
-						const guide = guides.get(name);
-						if (guide) return { heading: `# Guide: ${guide.title} ("${guide.name}", file ${guide.path})`, body: guide.body };
+						const guide = guides.get(name) ?? [...guides.values()].find((g) => g.path === `_guides/${name}.md`);
+						if (guide) return { heading: `# Guide: ${guide.title} ("${guide.name}", file ${guide.path}, guide version ${guideVersion(guide)})`, body: guide.body };
 						const path = cleanPath(raw);
-						requireNotePath(path, schema, "read");
 						const sha = tree.get(path);
+						// Checked before requireNotePath, so a guide name that's wrong or out of date, like
+						// "writing-copy", gets the list of guides instead of the note folders.
 						if (!sha) {
 							const known = [...guides.keys()].map((g) => `"${g}"`).join(", ");
 							throw new UserError(`Nothing called "${raw}". Guides: ${known || "none yet"}. Personal notes are listed in get_started.`);
 						}
+						requireNotePath(path, schema, "read");
 						if (part === 1) afterReply(logOpen(env, path));
 						return { heading: `# ${path}`, body: (await repo.blob(sha)).trim() };
 					}),
@@ -496,11 +538,20 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Read note",
 			description:
-				"Read a note's full content. Also returns its version, which edit_note needs. Always read the latest version right before editing. A note under archive/ is retired and may be out of date: treat it as history, not as current guidance.",
-			inputSchema: z.object({ path: z.string().describe("Like work/projects/personal-os.md") }),
+				"Read a note's full content. Also returns its version, which edit_note needs. Always read the latest version right before editing. A note too long for one call comes in parts, and each part says how to load the next. A note under archive/ is retired and may be out of date: treat it as history, not as current guidance.",
+			inputSchema: z.object({
+				path: z.string().describe("Like work/projects/personal-os.md"),
+				// Coerced, because a session that connected before `part` existed sends it as text.
+				part: z.coerce.number().int().min(1).optional().describe("Which part to load, when a note says it comes in parts."),
+				version: z
+					.string()
+					.regex(/^[0-9a-f]{40}$/)
+					.optional()
+					.describe("The version the first part named, so every part comes from the same version of the note."),
+			}),
 			annotations: readOnly,
 		},
-		({ path }) =>
+		({ path, part = 1, version }) =>
 			run(async () => {
 				const clean = cleanPath(path);
 				const file = await new Repo(env).getFile(clean);
@@ -510,18 +561,29 @@ export function createServer(env: Env): McpServer {
 						`No note at ${clean}.${similar.length ? ` Did you mean: ${similar.join(", ")}?` : " Try search."}`,
 					);
 				}
-				afterReply(logOpen(env, clean));
+				// The parts only line up when they all come from one version, and edit_note needs
+				// the current one anyway, so a note that changed in between starts again.
+				if (version && version !== file.sha) {
+					throw new UserError(`${clean} changed after you read part 1, so its parts no longer line up. Call read_note with just the path to start again.`);
+				}
+				if (part === 1) afterReply(logOpen(env, clean));
 				const sections = sectionNames(parseNote(file.text).body);
-				return [
+				const header = [
 					isArchived(clean) ? `ARCHIVED NOTE. ${ARCHIVE_NOTICE}` : "",
 					`path: ${clean}`,
 					`version: ${file.sha}`,
 					sections.length ? `sections: ${sections.join(" | ")}` : "",
-					"",
-					file.text,
-				]
-					.filter((l, i) => l || i >= 4)
-					.join("\n");
+				].filter(Boolean);
+				const parts = textInParts(file.text, PART_CHARS - header.join("\n").length);
+				if (parts.length === 1 && part === 1) return [...header, "", file.text].join("\n");
+				if (part > parts.length) {
+					throw new UserError(`${clean} comes in ${parts.length === 1 ? "one part" : `${parts.length} parts`}, so there's no part ${part}.`);
+				}
+				const note =
+					part < parts.length
+						? `part: ${part} of ${parts.length}. This note is too long for one result (Claude Code saves a result over 50,000 characters to a file), so it comes in parts. Load the rest before you answer from it or edit it: call read_note with the same path, part ${part + 1}, and version "${file.sha}".`
+						: `part: ${part} of ${parts.length}. That's the end of the note.`;
+				return [...header, note, "", parts[part - 1]].join("\n");
 			}),
 	);
 
@@ -531,7 +593,7 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Create note",
 			description:
-				`Create a new note in a folder, starting from that folder's template. Header fields not given keep the template's defaults. Search first to avoid duplicates. For quick captures, use the inbox folder. If the folder has a guide (get_started lists them), load it with get_context before writing. When ${names.owner} asks you to remember or save something, save it here, not only in Claude's built-in memory, following the "Saving memories" rules from get_started.`,
+				`Create a new note in a folder, starting from that folder's template. Header fields not given keep the template's defaults. Search first to avoid duplicates. For quick captures, use the inbox folder. If the folder has a guide (get_started lists them), load it with get_context before writing, and pass its guide version in guide_versions so the result doesn't send the guide again. When ${names.owner} asks you to remember or save something, save it here, not only in Claude's built-in memory, following the "Saving memories" rules from get_started.`,
 			inputSchema: z.object({
 				folder: z
 					.string()
@@ -548,17 +610,18 @@ export function createServer(env: Env): McpServer {
 					.optional()
 					.describe("Header fields to set, like { status: 'active', links: ['https://github.com/sam/recipes'] }. Must be fields from the template."),
 				file_name: z.string().optional().describe("Optional file name without folder. Defaults to one made from the title."),
+				guide_versions: guideVersions,
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		},
-		({ folder, title, content, fields, file_name }) =>
+		({ folder, title, content, fields, file_name, guide_versions }) =>
 			run(async () => {
 				const { repo, tree, schema } = await context();
 				const { path, text } = newNote(schema, today(env.TIMEZONE), { folder, title, content, fields, file_name }, (p) => tree.has(p));
 				const guides = await guidesBeforeWrite(repo, tree);
 				const sha = await repo.putFile(path, text, `Create ${path}`);
 				refreshIndex();
-				return `Created ${path} (version ${sha}).${guideAfterCreate(guides, [folderOf(path, schema)])}`;
+				return `Created ${path} (version ${sha}).${guideAfterCreate(guides, [folderOf(path, schema)], guide_versions)}`;
 			}),
 	);
 
@@ -572,7 +635,7 @@ export function createServer(env: Env): McpServer {
 				`When ${names.owner} asks you to remember things, save them here, not only in Claude's built-in memory, following the "Saving memories" rules from get_started.`,
 				"Use it whenever more than one or two notes change at once, like moving memories over from Claude's memory.",
 				`Show ${names.owner} the plan first. The whole batch can be reversed with one undo_change.`,
-				"Load the guide for every folder you're writing in first (get_started lists them).",
+				"Load the guide for every folder you're writing in first (get_started lists them), and pass their guide versions in guide_versions so the result doesn't send them again.",
 				"Adding to an existing note doesn't need a version: it appends to the latest content.",
 			].join(" "),
 			inputSchema: z.object({
@@ -598,10 +661,11 @@ export function createServer(env: Env): McpServer {
 					)
 					.min(1)
 					.max(50),
+				guide_versions: guideVersions,
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		},
-		({ summary, notes }) =>
+		({ summary, notes, guide_versions }) =>
 			run(async () => {
 				const { repo, tree, schema } = await context();
 				const date = today(env.TIMEZONE);
@@ -644,7 +708,7 @@ export function createServer(env: Env): McpServer {
 					]
 						.filter(Boolean)
 						.join("\n") +
-					guideAfterCreate(guides, createdIn) +
+					guideAfterCreate(guides, createdIn, guide_versions) +
 					guidePointer(guides, appended.map((p) => folderOf(p, schema)).filter((f) => !createdIn.includes(f)))
 				);
 			}),
@@ -686,16 +750,10 @@ export function createServer(env: Env): McpServer {
 				checkNewFolder(schema, folder, type);
 				const template = buildTemplate(type, fields, sections);
 				const status = fields.find((f) => f.name === "status")?.options;
-				await repo.commit(`Add note type ${type} (${folder}/)`, async (current) => {
-					if (current.has(`_templates/${folder}.md`)) throw new UserError(`The ${folder}/ folder already exists.`);
-					const conventions = current.has(CONVENTIONS) ? await repo.blob(current.get(CONVENTIONS)!) : "";
-					return [
-						{ path: `_templates/${folder}.md`, content: template },
-						{ path: CONVENTIONS, content: addFolderToConventions(conventions, folder, type, description, status) },
-					];
-				});
+				// The template goes to main and the folder's row in the rules to a pull request (rules.ts).
+				const reply = await addNoteType(repo, { folder, type, description, template, status });
 				refreshIndex();
-				return `Created the ${folder}/ folder (type ${type}). Notes can go there straight away. Its row in ${CONVENTIONS} is held until ${names.owner} approves it in Claude Code on the Mac, so tell ${names.owner}.\nTemplate:\n${template}`;
+				return reply;
 			}),
 	);
 
@@ -722,24 +780,24 @@ export function createServer(env: Env): McpServer {
 				if (!spec) throw unknownFolder(schema, field.folder);
 				const path = `_templates/${field.folder}.md`;
 				refuseInstructionName(path);
-				let rulesChanged = false;
-				await repo.commit(`Add field ${field.name} to ${field.folder}/`, async (current) => {
-					const changes: FileChange[] = [
-						{ path, content: addFieldToTemplate(await repo.blob(current.get(path)!), spec, field) },
-					];
-					if (field.name === "status" && field.options?.length && current.has(CONVENTIONS)) {
-						const conventions = await repo.blob(current.get(CONVENTIONS)!);
-						changes.push({ path: CONVENTIONS, content: addStatusToConventions(conventions, spec.type, field.options) });
-						rulesChanged = true;
-					}
-					return changes;
-				});
-				const held = rulesChanged ? ` The list of status values in ${CONVENTIONS} is held until ${names.owner} approves it in Claude Code on the Mac, so tell ${names.owner}.` : "";
-				return `Added "${field.name}" to ${field.folder}/ notes.${held}`;
+				return addField(repo, spec, field);
 			}),
 	);
 
 	// ---------- edit_note ----------
+	const editMode = z.enum(["append", "replace_section", "replace_text", "replace_body"]);
+	const editContent = z.string().optional().describe("New Markdown for the chosen mode.");
+	const editSection = z.string().optional().describe("Heading text, like Timeline. For append and replace_section.");
+	const editFind = z.string().optional().describe("Exact text to replace, for replace_text.");
+	// A session that loaded the tools before edits existed sends it as text, so text holding JSON is read as the list.
+	const jsonText = (value: unknown) => {
+		if (typeof value !== "string") return value;
+		try {
+			return JSON.parse(value);
+		} catch {
+			return value;
+		}
+	};
 	server.registerTool(
 		"edit_note",
 		{
@@ -749,18 +807,28 @@ export function createServer(env: Env): McpServer {
 				"Modes: append (add content at the end of the note, or at the end of a section if section is given),",
 				"replace_section (replace everything under a heading), replace_text (swap an exact unique passage given in find),",
 				"replace_body (replace the whole body; header is kept). You can also pass fields alone to only update header fields.",
+				"When one change to a note needs more than one edit, pass edits instead of mode: a list of edits, each with its own mode, content, section, and find.",
+				"They're applied in order, each to the note as the ones before it left it, and saved as one change, so one undo_change reverses them all.",
+				"If one fails, nothing is saved: fix it and send the whole list again with the same version. fields can go alongside edits.",
 				"The updated date is set automatically.",
 				"If the folder has a guide (get_started lists them), load it with get_context before editing.",
 				`Guides themselves (_guides/work/projects.md and so on) can be edited too, body only: that's where rules for a kind of work go, like how ${names.owner} wants project notes written.`,
-				`So can ${CONVENTIONS}, the rules get_started returns: body only, with the same version check. Read it with read_note first, and only change it when ${names.owner} asks for a rule to change. A change to it made here is held: ${names.owner}'s Mac puts the file back and it waits for ${names.owner}'s approval in Claude Code, so tell ${names.owner} it's waiting.`,
+				`So can ${CONVENTIONS}, the rules get_started returns: body only, with the same version check. Read it with read_note first, and only change it when ${names.owner} asks for a rule to change. A change to it made here doesn't take effect: it goes into a pull request on GitHub and waits for ${names.owner} to merge it, so give ${names.owner} the link from the reply.`,
 			].join(" "),
 			inputSchema: z.object({
 				path: z.string(),
 				version: z.string().describe("The version returned by read_note."),
-				mode: z.enum(["append", "replace_section", "replace_text", "replace_body"]).optional(),
-				content: z.string().optional().describe("New Markdown for the chosen mode."),
-				section: z.string().optional().describe("Heading text, like Timeline. For append and replace_section."),
-				find: z.string().optional().describe("Exact text to replace, for replace_text."),
+				mode: editMode.optional().describe("One edit. For several, use edits instead."),
+				content: editContent,
+				section: editSection,
+				find: editFind,
+				edits: z
+					.preprocess(
+						jsonText,
+						z.array(z.object({ mode: editMode, content: editContent, section: editSection, find: editFind })).min(1).max(30),
+					)
+					.optional()
+					.describe("Several edits to this note, saved as one change and applied in order. Use instead of mode, content, section, and find."),
 				fields: z
 					.record(z.string(), z.unknown())
 					.optional()
@@ -770,35 +838,38 @@ export function createServer(env: Env): McpServer {
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		},
-		({ path, version, mode, content, section, find, fields }) =>
+		({ path, version, mode, content, section, find, edits, fields }) =>
 			run(async () => {
 				const clean = cleanPath(path);
 				const { repo, tree, schema } = await context();
 				const isRules = clean === CONVENTIONS;
 				const isGuide = isGuidePath(clean);
 				if (!isGuide && !isRules) requireNotePath(clean, schema);
-				if (isGuide && fields) throw new UserError("Guides have no fields to change. Edit the body with a mode instead.");
-				if (isRules && fields) throw new UserError(`${CONVENTIONS} has no fields to change. Edit it with a mode instead.`);
-				if (!mode && !fields) throw new UserError("Nothing to change. Give a mode with content, or fields.");
-				if (mode && mode !== "replace_text" && content === undefined) throw new UserError(`${mode} needs content.`);
+				if (isGuide && fields) throw new UserError("Guides have no fields to change. Edit the body with a mode or edits instead.");
+				if (isRules && fields) throw new UserError(`${CONVENTIONS} has no fields to change. Edit it with a mode or edits instead.`);
+				if (edits && (mode || content !== undefined || section !== undefined || find !== undefined)) {
+					throw new UserError("Give either edits or a single mode, not both. Put each edit's mode, content, section, and find inside edits.");
+				}
+				// A single edit is a batch of one, so both go through the same checks and the same commit.
+				const changes: BodyEdit[] = edits ?? (mode ? [{ mode, content, section, find }] : []);
+				if (!changes.length && !fields) throw new UserError("Nothing to change. Give a mode with content, edits, or fields.");
 
 				const file = await repo.getFile(clean);
 				if (!file) throw new UserError(`No note at ${clean}.`);
 				const guides = isGuide || isRules ? new Map() : await guidesBeforeWrite(repo, tree);
+				// One version check covers the whole batch: every edit applies to the note Claude read.
 				if (file.sha !== version) {
 					throw new UserError("The note changed since you read it. Read it again, then redo the edit on the latest version.");
 				}
 				const note = isRules ? parseNote(file.text) : parseNoteForEdit(file.text, clean);
-				const body = mode ? editBody(note.body, mode as EditMode, { content, section, find }) : note.body;
+				const body = changes.length ? editBodyAll(note.body, changes) : note.body;
 				const noteFields =
 					isGuide || isRules
 						? note.fields
 						: applyFields(note.fields, fields as Record<string, unknown> | undefined, specFor(clean, schema));
 				if (!isGuide && !isRules) noteFields.updated = today(env.TIMEZONE);
 
-				const what = [mode && (section ? `${mode} "${section}"` : mode), fields && `fields ${Object.keys(fields).join(", ")}`]
-					.filter(Boolean)
-					.join(", ");
+				const what = describeEdit(changes, fields as Record<string, unknown> | undefined);
 				// The rules file has no header, so it's written back as plain Markdown.
 				const text = isRules ? `${body}\n` : serializeNote({ fields: noteFields, body });
 
@@ -809,15 +880,18 @@ export function createServer(env: Env): McpServer {
 				const retire = setsStatus && !isGuide && !isRules && !isArchived(clean) && ARCHIVE_STATUSES[specFor(clean, schema).type]?.includes(status);
 				if (retire) {
 					const to = `${ARCHIVE}/${clean}`;
-					const details = await moveNote(repo, schema, clean, to, `Edit ${clean}: ${what}, and archive it`, { text, version });
-					return `Updated ${clean} (${what}) and archived it to ${to}, since marking it ${status} retires it. It no longer shows in search or lists. Restore it with move_note if needed.${details}`;
+					const details = await moveNote(repo, schema, clean, to, `Edit ${clean}: ${what}, and archive it`, {
+						edited: { text, version },
+						onConflict: `Tell ${names.owner} what's there and ask whether this note should replace it. If ${names.owner} agrees, archive this note with archive_note and replace set to true, then make this edit on ${to}.`,
+					});
+					return `Updated ${clean}: ${what}. Archived it to ${to}, since marking it ${status} retires it. It no longer shows in search or lists. Restore it with move_note if needed.${details}`;
 				}
 
+				if (isRules) return proposeRules(repo, text, what, version);
 				const sha = await repo.putFile(clean, text, `Edit ${clean}: ${what}`, version);
-				if (isRules) return `Saved the change to ${clean} (${what}), version ${sha}. It isn't in effect yet. A change to the rules made through Claude is held: within a couple of minutes ${names.owner}'s Mac puts the file back to the earlier version, and the change waits for ${names.owner}'s approval in Claude Code on the Mac. Tell ${names.owner} it's waiting there.`;
 				refreshIndex();
 				const pointer = isGuide ? "" : guidePointer(guides, [folderOf(clean, schema)]);
-				return `Updated ${clean} (${what}). New version ${sha}.${pointer}`;
+				return `Updated ${clean}: ${what}. New version ${sha}.${pointer}`;
 			}),
 	);
 
@@ -839,6 +913,7 @@ export function createServer(env: Env): McpServer {
 				const from = cleanPath(path);
 				const to = cleanPath(new_path);
 				const { repo, tree, schema } = await context();
+				refuseReviewedMove(from, to);
 				requireNotePath(from, schema);
 				requireNotePath(to, schema);
 				if (isArchived(to)) throw new UserError("Use archive_note to archive a note.");
@@ -856,18 +931,29 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Archive note",
 			description:
-				"Retire a note by moving it into archive/, keeping its path (work/projects/x.md becomes archive/work/projects/x.md). Archiving a subfolder's main note archives the whole subfolder. Relative links to and from it are updated in every note. Archived notes stay in history and can be listed, but don't show up in search. Nothing is ever deleted.",
-			inputSchema: z.object({ path: z.string() }),
+				`Retire a note by moving it into archive/, keeping its path (work/projects/x.md becomes archive/work/projects/x.md). Archiving a subfolder's main note archives the whole subfolder. Relative links to and from it are updated in every note. Archived notes stay in history and can be listed, but don't show up in search. If the archive already holds an older copy at that path, like a note archived once and saved again, it's refused and says what's there. Only after ${names.owner} agrees, call again with replace set to true: the older copy (its whole folder, for a folder) leaves the archive in the same change. Nothing is ever deleted from history, and undo_change brings the older copy back.`,
+			inputSchema: z.object({
+				path: z.string(),
+				// Text too, since a session that loaded the tool before this parameter existed sends it as text.
+				replace: z
+					.preprocess((v) => (v === "true" ? true : v === "false" ? false : v), z.boolean())
+					.default(false)
+					.describe(`Replace an older copy already in the archive at the same path. Only after ${names.owner} agrees.`),
+			}),
 			annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		},
-		({ path }) =>
+		({ path, replace }) =>
 			run(async () => {
 				const from = cleanPath(path);
 				const { repo, schema } = await context();
+				refuseReviewedMove(from);
 				requireNotePath(from, schema);
 				if (isArchived(from)) throw new UserError(`${from} is already archived.`);
 				const to = `${ARCHIVE}/${from}`;
-				const details = await moveNote(repo, schema, from, to, `Archive ${from}`);
+				const details = await moveNote(repo, schema, from, to, `Archive ${from}`, {
+					replace,
+					onConflict: `Tell ${names.owner} what's there and ask whether this note should replace it. If ${names.owner} agrees, call archive_note again with replace set to true.`,
+				});
 				return `Archived ${from} to ${to}. Restore it with move_note if needed.${details}`;
 			}),
 	);
@@ -915,7 +1001,7 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Undo change",
 			description:
-				"Reverse one change from recent_changes, putting the affected files back as they were before it. Refused if any of those files changed again afterwards, so nothing newer is lost. Also refused if the change touched anything besides notes, their files, guides, templates, and CONVENTIONS.md, like a Mac sync that changed a skill or Obsidian's settings. That one is undone on the Mac.",
+				`Reverse one change from recent_changes, putting the affected files back as they were before it. Refused if any of those files changed again afterwards, so nothing newer is lost. Also refused if the change touched anything besides notes, their files, guides, and templates, like a Mac sync that changed a skill or Obsidian's settings. That one is undone on the Mac. A change to CONVENTIONS.md is refused too, since the rules only change through a pull request ${names.owner} merges: propose the earlier wording with edit_note instead.`,
 			inputSchema: z.object({ change: z.string().min(7).describe("The change id from recent_changes.") }),
 			annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		},
@@ -987,21 +1073,69 @@ export function createServer(env: Env): McpServer {
 				"The note must exist: search for it first, or create it. For a loose capture, create an inbox note first.",
 				"With source_url, the file is fetched from the web and saved straight away.",
 				"Without it, you get a short-lived upload link and instructions for sending the file to it.",
+				`To save several files to one note (up to ${MAX_FILES_PER_SET}), like screenshots for a design direction, pass files instead of file_name and caption: you get one link and one command that sends them all, and they're saved as one change that undo_change reverses.`,
 				"Never paste a file's contents into a note or a tool call.",
 			].join(" "),
 			inputSchema: z.object({
 				note: z.string().describe("The note the file belongs to, like work/projects/recipe-app/recipe-app.md or people/jordan-lee.md."),
-				file_name: z.string().describe("Descriptive file name with extension, like 2025-tax-return.pdf or onboarding-flow-v2.png."),
-				caption: z.string().min(1).describe("What the file is, in a few words. Becomes the link text in the note and the image's alt text."),
-				section: z.string().optional().describe("Heading in the note to put the link under, like Performance. Leave out to add it at the end."),
-				source_url: z.string().url().optional().describe("A web address to fetch the file from, instead of uploading it."),
+				file_name: z.string().optional().describe("For one file: a descriptive file name with extension, like 2025-tax-return.pdf or onboarding-flow-v2.png."),
+				caption: z.string().min(1).optional().describe("For one file: what it is, in a few words. Becomes the link text in the note and the image's alt text."),
+				section: z
+					.string()
+					.optional()
+					.describe("Heading in the note to put the link under, like Performance. Leave out to add it at the end. With files, it's used for any file that doesn't give its own."),
+				source_url: z.string().url().optional().describe("For one file: a web address to fetch it from, instead of uploading it."),
+				files: z
+					.array(
+						z.object({
+							file_name: z.string().describe("Descriptive file name with extension, unique in the list."),
+							caption: z.string().min(1).describe("What the file shows, in a few words. Becomes the link text and alt text."),
+							section: z.string().optional().describe("Heading in the note to put this file's link under."),
+						}),
+					)
+					.optional()
+					.describe("For several files at once, instead of file_name and caption. Their links go into the note in this order."),
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		},
-		({ note, file_name, caption, section, source_url }) =>
+		({ note, file_name, caption, section, source_url, files }) =>
 			run(async () => {
 				const { repo, tree, schema } = await context();
 				const notePath = cleanPath(note);
+				const title = async () => str(parseNote(await repo.blob(tree.get(notePath)!)).fields.title) || undefined;
+				const until = (expires: Date) =>
+					new Intl.DateTimeFormat("en-CA", { timeZone: env.TIMEZONE, timeStyle: "short", hourCycle: "h23" }).format(expires);
+				const blocked = [
+					`If that can't connect (a network or proxy error, like 403 or a blocked host), or you don't have a sandbox, don't look for workarounds. Give ${names.owner} this link to open and pick the file${files ? "s" : ""}, on any device:`,
+				];
+				const allowHost = `${names.owner}'s claude.ai settings can allow the sandbox to reach ${names.kb}: Settings → Capabilities → code execution, add ${new URL(env.PUBLIC_URL).host} to the allowed domains. Mention it once if the upload was blocked.`;
+
+				if (files) {
+					if (file_name || caption || source_url) throw new UserError("Pass either files, or file_name and caption for one file, not both. source_url only works for one file.");
+					const set = {
+						note: notePath,
+						files: files.map((f) => ({ path: filePathFor(notePath, f.file_name), caption: f.caption, section: f.section ?? section })),
+					};
+					checkSet(set, tree, schema);
+					const { url, expires } = await setLink(env, { ...set, title: await title() });
+					const folder = set.files[0].path.slice(0, set.files[0].path.lastIndexOf("/"));
+					const pairs = set.files.map((f) => `  -T "<path to the file for ${fileNameOf(f.path)}>" "${url}/${fileNameOf(f.path)}"`);
+					return [
+						`Ready for ${set.files.length} files. They'll be saved in ${folder}/ and linked from ${notePath}, all as one change once the last one arrives.`,
+						"",
+						`If the files are in your code sandbox (files ${names.owner} attaches in claude.ai are in /mnt/user-data/uploads/), send them all with one command. Each file goes to the link with its name on the end:`,
+						`curl -sS --fail-with-body \\\n${pairs.join(" \\\n")}`,
+						"Each reply says what arrived and what's still missing; the last one says the set was saved. If one fails, fix it and send just that file again to its own address: the others stay received. If the extension doesn't match a file's real type, its name is fixed to match.",
+						"",
+						...blocked,
+						url,
+						allowHost,
+						"",
+						`The link is for these files and expires at ${until(expires)} (${env.TIMEZONE}). On ${names.owner}'s Mac (Claude Code), send them with the curl command above too, not by copying them into kb/.`,
+					].join("\n");
+				}
+
+				if (!file_name || !caption) throw new UserError("Give file_name and caption for one file, or files for several.");
 				const target = { note: notePath, path: filePathFor(notePath, file_name), caption, section };
 				checkTarget(target, tree, schema);
 
@@ -1016,9 +1150,7 @@ export function createServer(env: Env): McpServer {
 					return saved.message;
 				}
 
-				const title = str(parseNote(await repo.blob(tree.get(notePath)!)).fields.title);
-				const { url, expires } = await uploadLink(env, { ...target, title: title || undefined });
-				const until = new Intl.DateTimeFormat("en-CA", { timeZone: env.TIMEZONE, timeStyle: "short", hourCycle: "h23" }).format(expires);
+				const { url, expires } = await uploadLink(env, { ...target, title: await title() });
 				return [
 					`Ready for the file. It will be saved at ${target.path} and linked from ${notePath}.`,
 					"",
@@ -1026,11 +1158,11 @@ export function createServer(env: Env): McpServer {
 					`curl -sS --fail-with-body -T "<path to the file>" "${url}"`,
 					"The reply says where it was saved. If the extension doesn't match the file's real type, the name is fixed to match.",
 					"",
-					`If that can't connect (a network or proxy error, like 403 or a blocked host), or you don't have a sandbox, don't look for workarounds. Give ${names.owner} this link to open and pick the file, on any device:`,
+					...blocked,
 					url,
-					`${names.owner}'s claude.ai settings can allow the sandbox to reach ${names.kb}: Settings → Capabilities → code execution, add ${new URL(env.PUBLIC_URL).host} to the allowed domains. Mention it once if the upload was blocked.`,
+					allowHost,
 					"",
-					`The link is for this one file and expires at ${until} (${env.TIMEZONE}). On ${names.owner}'s Mac (Claude Code), send it with the curl command above too: the Mac's copy of the notes can be up to 2 minutes behind a change made through ${names.kb}, so a local edit could clash with it. Copy the file into kb/${target.path} and link it yourself only when you're editing this note on disk and haven't changed it through ${names.kb} in this conversation.`,
+					`The link is for this one file and expires at ${until(expires)} (${env.TIMEZONE}). On ${names.owner}'s Mac (Claude Code), send it with the curl command above too: the Mac's copy of the notes can be up to 2 minutes behind a change made through ${names.kb}, so a local edit could clash with it. Copy the file into kb/${target.path} and link it yourself only when you're editing this note on disk and haven't changed it through ${names.kb} in this conversation.`,
 				].join("\n");
 			}),
 	);

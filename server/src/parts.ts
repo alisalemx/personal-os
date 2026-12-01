@@ -1,11 +1,11 @@
-// Long get_context results, cut into parts. Claude Code saves a tool result over 50,000 characters
-// to a file and shows Claude only its first 2 KB. A tool can declare a higher limit, but the
-// claude.ai connector doesn't pass that on, so each part stays under 50,000 instead. A guide is only
-// cut when it can't fit in a part of its own.
+// Long get_context and read_note results, cut into parts. Claude Code saves a tool result over
+// 50,000 characters to a file and shows Claude only its first 2 KB. A tool can declare a higher
+// limit, but the claude.ai connector doesn't pass that on, so each part stays under 50,000 instead.
+// A guide is only cut when it can't fit in a part of its own.
 
 /**
  * The most one part holds, counted the way Claude Code counts a result: the length of its text.
- * It leaves room under 50,000 for the note get_context puts on top of each part.
+ * It leaves room under 50,000 for the note get_context and read_note put on top of each part.
  */
 export const PART_CHARS = 47_000;
 
@@ -88,4 +88,21 @@ export function inParts(items: { heading: string; body: string }[], limit = PART
 	}
 	if (current) parts.push(current.trimEnd());
 	return parts;
+}
+
+/**
+ * One note's text in parts no longer than `limit`, for read_note. The parts join back into the text
+ * exactly, and each is as full as it can be while still starting at the coarsest cut that fits.
+ */
+export function textInParts(text: string, limit = PART_CHARS): string[] {
+	const parts: string[] = [];
+	let current = "";
+	for (const piece of pieces(text, limit)) {
+		if (current && current.length + piece.length > limit) {
+			parts.push(current);
+			current = "";
+		}
+		current += piece;
+	}
+	return current ? [...parts, current] : parts;
 }

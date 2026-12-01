@@ -101,14 +101,14 @@ app.post("/authorize", async (c) => {
 	}
 });
 
-/** Sign-in refused because it would hand the token to an address that isn't Claude's. */
+/** Sign-in refused because it would hand the token to an address that isn't allowlisted. */
 function notClaude(env: Env, uri: unknown) {
 	let where = String(uri);
 	try {
 		where = new URL(String(uri)).host;
 	} catch {}
 	return new Response(
-		`${names.kb} only signs in to Claude (${env.ALLOWED_REDIRECT_HOSTS.split(",").map((h) => h.trim()).join(", ")}, or an app on this computer). This sign-in would have sent you to ${where}, so it was stopped.`,
+		`${names.kb} only signs in to allowed apps (${env.ALLOWED_REDIRECT_HOSTS.split(",").map((h) => h.trim()).join(", ")}, or an app on this computer). This sign-in would have sent you to ${where}, so it was stopped.`,
 		{ status: 400, headers: { "content-type": "text/plain; charset=utf-8" } },
 	);
 }
