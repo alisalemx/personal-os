@@ -21,7 +21,11 @@ export class GitHubError extends Error {
 	}
 }
 
-const NO_PULL_REQUESTS =
+/** A pull request title GitHub accepts (at most 256 characters). The body has the whole change. */
+export const prTitle = (what: string) => (what.length <= 256 ? what : `${what.slice(0, 255).trimEnd()}…`);
+
+// Built when it's needed, since the names are only set once a request comes in (names.ts).
+const noPullRequests = () =>
 	`${names.kb} can't open pull requests yet, so the change wasn't saved. Tell ${names.owner}: the KB_GITHUB_TOKEN needs the "Pull requests: Read and write" permission on the notes repo (the server's README says how to renew the token).`;
 
 export type TreeMap = Map<string, string>; // path -> blob sha
@@ -258,7 +262,7 @@ export class Repo {
 		try {
 			others = await this.openReviews(path);
 		} catch (e) {
-			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(NO_PULL_REQUESTS);
+			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(noPullRequests());
 			throw e;
 		}
 		const head = await this.headSha();
@@ -284,13 +288,13 @@ export class Repo {
 		try {
 			const pull = await this.api<{ number: number; html_url: string }>(`/pulls`, {
 				method: "POST",
-				body: { title: what, head: branch, base: this.env.KB_BRANCH, body: reviewBody(path, check, what, before, text) },
+				body: { title: prTitle(what), head: branch, base: this.env.KB_BRANCH, body: reviewBody(path, check, what, before, text) },
 			});
 			return { url: pull.html_url, number: pull.number, branch, others };
 		} catch (e) {
 			// A branch with no pull request would still set off the Mac's reminder, with nothing to review.
 			await this.api(`/git/refs/heads/${branch}`, { method: "DELETE" }).catch((err) => console.error(`Deleting ${branch} failed`, err));
-			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(NO_PULL_REQUESTS);
+			if (e instanceof GitHubError && (e.status === 403 || e.status === 404)) throw new UserError(noPullRequests());
 			throw e;
 		}
 	}

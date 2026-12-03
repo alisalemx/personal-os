@@ -38,7 +38,7 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 # A notification, under a time limit so it can't hold up the sync.
 say() {
-	/bin/bash "$WORKSPACE/scripts/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Personal OS sync"' -e 'end run' "$1" >/dev/null 2>&1
+	/bin/bash "$WORKSPACE/scripts/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "$KB_NAME sync"' -e 'end run' "$1" >/dev/null 2>&1
 }
 
 # The marker's first line is when the hold started, and "notified" is added once the
@@ -74,7 +74,7 @@ held_back() {
 
 	if ! git -C "$dir" diff --quiet HEAD --; then
 		log "Workspace update skipped: uncommitted changes in $dir."
-		held_back "The Personal OS folder has been behind GitHub for over an hour because of uncommitted changes. This Mac runs older sync scripts, and a deploy from it would drop newer work. Ask Claude Code to check the folder."
+		held_back "The $KB_NAME workspace folder has been behind GitHub for over an hour because of uncommitted changes. This Mac runs older sync scripts, and a deploy from it would drop newer work. Ask Claude Code to check the folder."
 		exit 0
 	fi
 	rm -f "$MARKER"

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommitFile } from "../src/github";
-import { Repo } from "../src/github";
+import { Repo, prTitle } from "../src/github";
+import { names, setNames } from "../src/names";
 import { CONVENTIONS, UserError, parseNote, type Schema } from "../src/notes";
 import { QUESTIONS } from "../src/rulescheck";
 import { refuseReviewedMove, reviewBody, reviewBranch, reviewedFile } from "../src/review";
@@ -48,7 +49,7 @@ describe("changes to the notes rules", () => {
 	afterEach(() => vi.unstubAllGlobals());
 
 	it("puts an edit in a pull request on a new branch and leaves main untouched", async () => {
-		const edited = RULES.replace("- Write plainly.", "- Write plainly.\n- Use Canadian spelling.");
+		const edited = RULES.replace("- Write plainly.", "- Write plainly.\n- Use short headings.");
 		const reply = await proposeRules(repo, edited, 'append "Body"', (await repo.tree(github.head())).get(CONVENTIONS)!);
 
 		expect(github.head()).toBe("commit0");
@@ -64,7 +65,7 @@ describe("changes to the notes rules", () => {
 
 		// Clef's verdict opens the pull request and stays out of what Claude is told.
 		expect(pull.body).toMatch(/^\*\*Clef's verdict: clear \(/);
-		expect(pull.body).toContain("> - Use Canadian spelling.");
+		expect(pull.body).toContain("> - Use short headings.");
 		expect(reply).toContain(pull.html_url);
 		expect(reply).toMatch(/waiting for the owner to merge it/);
 		expect(reply).not.toMatch(/Clef|clear|flagged|%/);
@@ -99,6 +100,26 @@ describe("changes to the notes rules", () => {
 		expect(github.head()).toBe("commit0");
 	});
 
+	it("names this copy's owner and knowledge base in that message, set after the module loads", async () => {
+		const before = { ...names };
+		setNames({ OWNER_NAME: "Sam", KB_NAME: "SamOS" });
+		try {
+			start({ pullRequests: false });
+			await expect(proposeRules(repo, `${RULES}- New.\n`, "append", (await repo.tree(github.head())).get(CONVENTIONS)!)).rejects.toThrow(/^SamOS can't open pull requests yet.*Tell Sam:/);
+		} finally {
+			Object.assign(names, before);
+		}
+	});
+
+	it("keeps a pull request title within GitHub's 256 characters", async () => {
+		expect(prTitle("Edit CONVENTIONS.md: append")).toBe("Edit CONVENTIONS.md: append");
+		const long = `Edit CONVENTIONS.md: ${Array.from({ length: 30 }, (_, i) => `replace_section "Section ${i}"`).join(", ")}`;
+		expect(prTitle(long).length).toBeLessThanOrEqual(256);
+		await proposeRules(repo, `${RULES}- New.\n`, long.slice("Edit CONVENTIONS.md: ".length), (await repo.tree(github.head())).get(CONVENTIONS)!);
+		expect(github.pulls[0].title.length).toBeLessThanOrEqual(256);
+		expect(github.pulls[0].body).toContain("Section 29");
+	});
+
 	it("never writes the rules to main, whichever way a commit is made", async () => {
 		await expect(repo.putFile(CONVENTIONS, "x", "Edit")).rejects.toThrow(UserError);
 		await expect(repo.commit("Batch", () => [{ path: "people/sam.md", content: "x" }, { path: CONVENTIONS, content: "x" }])).rejects.toThrow(/only changes through a pull request/);
@@ -108,8 +129,8 @@ describe("changes to the notes rules", () => {
 	});
 
 	it("still commits the owner's AI instructions to main, with Clef's verdict as a trailer", async () => {
-		await repo.commit("Edit about/preferences.md: append", () => [{ path: PREFERENCES, content: "- Keep it short.\n- Use Canadian spelling.\n" }]);
-		expect(github.text(PREFERENCES)).toContain("Canadian");
+		await repo.commit("Edit about/preferences.md: append", () => [{ path: PREFERENCES, content: "- Keep it short.\n- Use short headings.\n" }]);
+		expect(github.text(PREFERENCES)).toContain("short headings");
 		expect(github.commitsSinceStart()[0].message).toMatch(/\n\nClef-Check: about\/preferences\.md clear \(/);
 		expect(github.pulls).toHaveLength(0);
 	});

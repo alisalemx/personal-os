@@ -1083,7 +1083,7 @@ export function createServer(env: Env): McpServer {
 				section: z
 					.string()
 					.optional()
-					.describe("Heading in the note to put the link under, like Performance. Leave out to add it at the end. With files, it's used for any file that doesn't give its own."),
+					.describe("Heading in the note to put the link under, like Photos. Leave out to add it at the end. With files, it's used for any file that doesn't give its own."),
 				source_url: z.string().url().optional().describe("For one file: a web address to fetch it from, instead of uploading it."),
 				files: z
 					.array(

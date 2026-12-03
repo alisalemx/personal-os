@@ -39,7 +39,7 @@ NET_LIMIT="${PERSONAL_OS_NET_LIMIT:-300}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 say() {
-	/bin/bash "$SCRIPTS_DIR/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Personal OS"' -e 'end run' "$1" >/dev/null 2>&1
+	/bin/bash "$SCRIPTS_DIR/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "$KB_NAME"' -e 'end run' "$1" >/dev/null 2>&1
 }
 
 cd "$KB_DIR" || exit 0
@@ -49,19 +49,21 @@ cd "$KB_DIR" || exit 0
 if [ -f "$OLD_HELD" ]; then
 	if [ -s "$OLD_HELD" ]; then
 		log "Reviews: dropped the old hold on $RULES ($(tr '\n' ' ' < "$OLD_HELD")). The held change is still in the history."
-		say "A change to the notes rules was on hold on this Mac when holds moved to GitHub. It was dropped. Ask Claude Code to check the Personal OS sync log if you still want it."
+		say "A change to the notes rules was on hold on this Mac when holds moved to GitHub. It was dropped. Ask Claude Code to check the sync log if you still want it."
 	fi
 	rm -f "$OLD_HELD"
 fi
 
-# The check on main. A pull request the owner merges is committed by GitHub, and an edit made on
-# a Mac by the owner, so a commit to the file that the server committed got there some other way.
+# The check on main. Only main's own line of commits counts (--first-parent): a pull request the
+# owner merges arrives as GitHub's merge or squash commit, even when the branch's commit inside it
+# is the server's, and an edit made on a Mac is the owner's. So a commit to the file on that line
+# that the server committed got there some other way.
 before="${1:-}"
 if [ -n "$before" ]; then
-	direct="$(git log --format='%h%x09%cn' "$before..origin/$BRANCH" -- "$RULES" 2>/dev/null | awk -F'\t' -v who="$SERVER_AUTHOR" '$2 == who { print $1 }' | tr '\n' ' ')"
+	direct="$(git log --first-parent --format='%h%x09%cn' "$before..origin/$BRANCH" -- "$RULES" 2>/dev/null | awk -F'\t' -v who="$SERVER_AUTHOR" '$2 == who { print $1 }' | tr '\n' ' ')"
 	if [ -n "$direct" ]; then
 		log "Reviews: $RULES was changed on $BRANCH through Claude without a pull request (${direct% }). That should never happen."
-		say "The notes rules (CONVENTIONS.md) were changed through Claude without your approval. Ask Claude Code to check the Personal OS sync log."
+		say "The notes rules (CONVENTIONS.md) were changed through Claude without your approval. Ask Claude Code to check the sync log."
 	fi
 fi
 

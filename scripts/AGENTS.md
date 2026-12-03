@@ -127,8 +127,10 @@ The script runs in every sync, after the fetch. It does two things:
   the pull request and deletes the branch. The next sync clears the list and the section.
 - **It checks `main`.** The server's token can still write to `main`, so the server's own code
   is the only thing keeping it out. If a commit the server committed ever changes
-  `CONVENTIONS.md` there, the sync sends a notification and logs the commit. A merged pull
-  request is committed by GitHub, so the check goes by the committer's name, not the author's.
+  `CONVENTIONS.md` there, the sync sends a notification and logs the commit. It reads only
+  main's own line of commits (`--first-parent`), since a merged pull request arrives as
+  GitHub's merge or squash commit even when the commit inside it is the server's, and it goes
+  by the committer's name, not the author's.
 
 A new note type or a new status added through Claude writes a line in `CONVENTIONS.md` too,
 so that line waits in a pull request. The folder and its template work straight away. A Mac
@@ -198,9 +200,12 @@ it, for the same reason it never writes Claude Code's settings. It makes two thi
 
 - **The plugin,** in `~/.gemini/config/plugins/personal-os/`: `plugin.json`, the connector in
   `mcp_config.json`, and the skill as a link to `server/plugin/skills/personal-os`. It writes
-  a plugin file only when it's missing.
-- **The hook,** registered as `personal-os-context` in `~/.gemini/config/hooks.json`. An entry
-  turned off with `"enabled": false` stays off.
+  a plugin file only when it's missing, and moves a different copy of the skill aside to
+  `personal-os.before-personal-os` rather than replace it.
+- **The hook,** registered as `personal-os-context` in `~/.gemini/config/hooks.json`. Its command
+  is a shell command line, so the path is quoted. An entry turned off with
+  `"enabled": false` stays off, and an entry by that name that this script didn't write is
+  left alone.
 
 Signing in also needs `antigravity.google` in the server's `ALLOWED_REDIRECT_HOSTS`, which
 the owner adds.

@@ -38,7 +38,7 @@ INSTRUCTION_FILES="agents.md claude.md claude.local.md agents.override.md gemini
 # side noticing would otherwise wait forever. workspace-update.sh uses the same limit.
 export PERSONAL_OS_NET_LIMIT="${PERSONAL_OS_NET_LIMIT:-300}"
 NET_LIMIT="$PERSONAL_OS_NET_LIMIT"
-# How long a whole run may take, in seconds. Longer than the five calls to GitHub a run can
+# How long a whole run may take, in seconds. Longer than the four calls to GitHub a run can
 # make, so a run that's only slow to reach GitHub ends by itself first.
 RUN_LIMIT="${PERSONAL_OS_RUN_LIMIT:-1800}"
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"

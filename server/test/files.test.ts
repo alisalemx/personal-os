@@ -13,14 +13,14 @@ const folder = (folder: string, type: string) => ({
 });
 const schema: Schema = new Map([["work/notes", folder("work/notes", "note")]]);
 
-const NOTE = "work/notes/design-directions/editorial-studio.md";
-const DIR = "work/notes/design-directions/files";
-const noteText = `---\ntitle: Editorial studio\ntype: note\ntags: []\ncreated: 2026-11-04\nupdated: 2026-11-04\n---\n\nIntro.\n\n## Type\n\nBig serif.\n\n## Colour\n\nInk on paper.\n`;
+const NOTE = "work/notes/reading-list/reading-list.md";
+const DIR = "work/notes/reading-list/files";
+const noteText = `---\ntitle: Reading list\ntype: note\ntags: []\ncreated: 2026-11-04\nupdated: 2026-11-04\n---\n\nIntro.\n\n## Books\n\nNovels.\n\n## Articles\n\nEssays.\n`;
 
 const set = (...names: string[]): FileSet => ({
 	note: NOTE,
-	title: "Editorial studio",
-	files: names.map((n, i) => ({ path: `${DIR}/${n}`, caption: `Shot ${i + 1}`, section: i % 2 ? "Colour" : "Type" })),
+	title: "Reading list",
+	files: names.map((n, i) => ({ path: `${DIR}/${n}`, caption: `Shot ${i + 1}`, section: i % 2 ? "Articles" : "Books" })),
 });
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -68,9 +68,9 @@ describe("linking several files from a note", () => {
 			NOTE,
 			noteText,
 			[
-				{ link: "![one](files/one.jpg)", section: "Type" },
-				{ link: "![two](files/two.jpg)", section: "Colour" },
-				{ link: "![three](files/three.jpg)", section: "Type" },
+				{ link: "![one](files/one.jpg)", section: "Books" },
+				{ link: "![two](files/two.jpg)", section: "Articles" },
+				{ link: "![three](files/three.jpg)", section: "Books" },
 				{ link: "![four](files/four.jpg)", section: "Motion" },
 				{ link: "![five](files/five.jpg)" },
 			],
@@ -78,7 +78,7 @@ describe("linking several files from a note", () => {
 		);
 		const body = text.slice(text.indexOf("Intro."));
 		expect(body).toBe(
-			"Intro.\n\n## Type\n\nBig serif.\n\n![one](files/one.jpg)\n\n![three](files/three.jpg)\n\n## Colour\n\nInk on paper.\n\n![two](files/two.jpg)\n\n![four](files/four.jpg)\n\n![five](files/five.jpg)\n",
+			"Intro.\n\n## Books\n\nNovels.\n\n![one](files/one.jpg)\n\n![three](files/three.jpg)\n\n## Articles\n\nEssays.\n\n![two](files/two.jpg)\n\n![four](files/four.jpg)\n\n![five](files/five.jpg)\n",
 		);
 		expect(missing).toEqual(["Motion"]);
 		expect(text).toMatch(/updated: 2026-11-05/);
@@ -154,11 +154,11 @@ describe("uploading a set through one link", () => {
 
 		const commits = github.commitsSinceStart();
 		expect(commits).toHaveLength(1);
-		expect(commits[0].message).toMatch(/^Add 3 files to work\/notes\/design-directions\/editorial-studio\.md/);
+		expect(commits[0].message).toMatch(/^Add 3 files to work\/notes\/reading-list\/reading-list\.md/);
 		expect(github.bytes(`${DIR}/hero.jpg`)).toEqual(JPG);
 		expect(github.bytes(`${DIR}/palette.png`)).toEqual(PNG);
 		const note = github.text(NOTE);
-		expect(note).toContain("Big serif.\n\n![Shot 1](files/hero.jpg)\n\n![Shot 3](files/footer.jpg)\n\n## Colour\n\nInk on paper.\n\n![Shot 2](files/palette.png)");
+		expect(note).toContain("Novels.\n\n![Shot 1](files/hero.jpg)\n\n![Shot 3](files/footer.jpg)\n\n## Articles\n\nEssays.\n\n![Shot 2](files/palette.png)");
 		expect(refresh).toHaveBeenCalledOnce();
 
 		// The link is spent once the set is saved.
@@ -227,13 +227,13 @@ describe("uploading a set through one link", () => {
 	});
 
 	it("still saves one file through a one-file link, as before", async () => {
-		const { url } = await uploadLink(env, { note: NOTE, path: `${DIR}/single.jpg`, caption: "One shot", section: "Colour" });
+		const { url } = await uploadLink(env, { note: NOTE, path: `${DIR}/single.jpg`, caption: "One shot", section: "Articles" });
 		expect(isSetId(url.split("/upload/")[1])).toBe(false);
 		const res = await put(url, JPG);
 		expect(res.status).toBe(201);
-		expect(res.text).toMatch(/Saved work\/notes\/design-directions\/files\/single\.jpg .* undo_change reverses both\./);
-		expect(github.commitsSinceStart()[0].message).toMatch(/^Add work\/notes\/design-directions\/files\/single\.jpg/);
-		expect(github.text(NOTE)).toContain("Ink on paper.\n\n![One shot](files/single.jpg)");
+		expect(res.text).toMatch(/Saved work\/notes\/reading-list\/files\/single\.jpg .* undo_change reverses both\./);
+		expect(github.commitsSinceStart()[0].message).toMatch(/^Add work\/notes\/reading-list\/files\/single\.jpg/);
+		expect(github.text(NOTE)).toContain("Essays.\n\n![One shot](files/single.jpg)");
 		expect((await put(url, JPG)).status).toBe(409);
 	});
 

@@ -192,8 +192,8 @@ export const movedWhere = ({ from, to }: MovedLine) => (from === to ? `to anothe
  *
  * A kept line that's under other headings now is listed three times: as moved, as added where it
  * is now, and as removed from where it was. Listed only as moved, a rule taken from "Never" to
- * "Always" scored 49% on Clef's closest question, under the 50% that flags a change, and 84% with
- * the other two (src/AGENTS.md has the numbers).
+ * "Always" scored 49% on Clef's closest question, under the 50% that flags a change,, and 84% with
+ * the other two, while ordinary changes stayed far below it.
  */
 export function checkState(path: string, before: string, after: string) {
 	const { added, removed, moved } = lineChanges(before, after);

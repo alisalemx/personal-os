@@ -441,6 +441,9 @@ async function handleSetUpload(
 // files to rows by name. Each file is sent as soon as it's picked; the server saves the set once
 // the last one is in.
 
+// A string for an inline script. JSON alone would let a name holding "</script>" end the script.
+const scriptString = (s: string) => JSON.stringify(s).replace(/</g, "\\u003c");
+
 function setPage(set: FileSet, received: Received[], saved: boolean) {
 	const has = new Set(received.map((r) => r.path));
 	const rows = set.files
@@ -506,7 +509,7 @@ async function send(row, file) {
 	} catch (e) {
 		row.classList.add("failed");
 		state.textContent = "Not sent";
-		say(${JSON.stringify(`Couldn't reach ${names.kb}. Check your connection and try again.`)}, "error");
+		say(${scriptString(`Couldn't reach ${names.kb}. Check your connection and try again.`)}, "error");
 	}
 	row.classList.remove("busy");
 	row.querySelector("input").value = "";
@@ -579,7 +582,7 @@ async function send(file) {
 		}
 	} catch (e) {
 		status.className = "status error";
-		status.textContent = ${JSON.stringify(`Couldn't reach ${names.kb}. Check your connection and try again.`)};
+		status.textContent = ${scriptString(`Couldn't reach ${names.kb}. Check your connection and try again.`)};
 	}
 	busy = false;
 	drop.classList.remove("busy");

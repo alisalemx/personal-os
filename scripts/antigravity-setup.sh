@@ -12,8 +12,9 @@
 #    global file covers the IDE too. The hook does nothing once the plugin folder is gone.
 #
 # - Does nothing on a Mac without Antigravity.
-# - Never overwrites a plugin file, a skill folder, or a hook entry that someone changed,
-#   except the copied skill folder Antigravity made itself (only a SKILL.md in it).
+# - Never overwrites a plugin file, a skill, or a hook entry someone else made. A skill copy
+#   that's the same as the one this links to is replaced, and a different one is moved aside
+#   to skills/personal-os.before-personal-os first.
 # - Leaves a hooks.json that isn't valid JSON untouched, and keeps every other hook in it.
 #
 # To test it: ANTIGRAVITY_HOME points it at a scratch ~/.gemini.
@@ -27,6 +28,9 @@ PLUGIN_DIR="$GEMINI/config/plugins/personal-os"
 HOOKS_FILE="$GEMINI/config/hooks.json"
 SKILL_SRC="$WORKSPACE/server/plugin/skills/personal-os"
 HOOK="$SCRIPTS_DIR/antigravity-context.sh"
+# Antigravity runs a hook's command as a shell command line, so the path is quoted for a
+# folder name with a space or a quote in it.
+HOOK_CMD="'$(printf '%s' "$HOOK" | sed "s/'/'\\\\''/g")'"
 HOOK_NAME="personal-os-context"
 # The server's address, from the settings it's deployed with. WRANGLER points it at a scratch copy.
 PUBLIC_URL="$(sed -nE 's/^[[:space:]]*"PUBLIC_URL":[[:space:]]*"([^"]+)".*/\1/p' "${WRANGLER:-$WORKSPACE/server/wrangler.jsonc}" | head -n 1)"
@@ -34,12 +38,12 @@ MCP_URL="${PUBLIC_URL%/}/mcp"
 JQ=/usr/bin/jq
 status=0
 
-[ -x "$JQ" ] || { echo "! Needs $JQ, which comes with macOS 15 and later."; exit 1; }
-
 if ! has_antigravity "$GEMINI"; then
 	echo "Antigravity isn't installed on this Mac, so there's nothing to set up for it."
 	exit 0
 fi
+
+[ -x "$JQ" ] || { echo "! Needs $JQ, which comes with macOS 15 and later."; exit 1; }
 
 # Writes a plugin file only when it's missing, so an edit made in Antigravity stays.
 write_if_missing() {
@@ -87,11 +91,15 @@ elif [ -L "$skill" ]; then
 	if [ "$(readlink "$skill")" = "$SKILL_SRC" ]; then
 		echo "The personal-os skill is already linked."
 	else
-		ln -sfn "$SKILL_SRC" "$skill" && echo "Pointed the personal-os skill at $SKILL_SRC."
+		echo "! $skill links somewhere else, so it was left as it is."
+		status=1
 	fi
 elif [ -d "$skill" ]; then
-	if [ "$(ls -A "$skill" | grep -vx '\.DS_Store')" = "SKILL.md" ]; then
+	if [ "$(ls -A "$skill" | grep -vx '\.DS_Store')" = "SKILL.md" ] && cmp -s "$skill/SKILL.md" "$SKILL_SRC/SKILL.md"; then
 		rm -rf "$skill" && ln -s "$SKILL_SRC" "$skill" && echo "Replaced the copied personal-os skill with a link to $SKILL_SRC."
+	elif [ ! -e "$skill.before-personal-os" ]; then
+		mv "$skill" "$skill.before-personal-os" && ln -s "$SKILL_SRC" "$skill" &&
+			echo "Moved the earlier $skill aside to $skill.before-personal-os and linked the skill to $SKILL_SRC."
 	else
 		echo "! $skill holds more than a SKILL.md, so it was left as it is."
 		status=1
@@ -122,7 +130,7 @@ if ! "$JQ" -e 'type == "object"' "$HOOKS_FILE" >/dev/null 2>&1; then
 	exit 1
 fi
 
-if "$JQ" -e --arg name "$HOOK_NAME" --arg cmd "$HOOK" '
+if "$JQ" -e --arg name "$HOOK_NAME" --arg cmd "$HOOK_CMD" '
 	(.[$name].SessionStart // []) as $s
 	| ($s | length) == 1 and $s[0].command == $cmd
 ' "$HOOKS_FILE" >/dev/null 2>&1; then
@@ -131,8 +139,17 @@ if "$JQ" -e --arg name "$HOOK_NAME" --arg cmd "$HOOK" '
 	exit "$status"
 fi
 
+# An entry under this name that isn't one this script wrote is someone's own, so leave it.
+if "$JQ" -e --arg name "$HOOK_NAME" '
+	(.[$name] // null) as $e
+	| $e != null and ((($e | type) != "object") or ([($e.SessionStart // [])[] | (.command // "") | test("antigravity-context[.]sh") | not] | any) or (($e | keys) - ["SessionStart", "enabled"] | length > 0))
+' "$HOOKS_FILE" >/dev/null 2>&1; then
+	echo "! $HOOKS_FILE has its own \"$HOOK_NAME\" entry, so the hook wasn't added. Rename or remove that entry and run this again."
+	exit 1
+fi
+
 tmp="$HOOKS_FILE.personal-os.tmp"
-if "$JQ" --arg name "$HOOK_NAME" --arg cmd "$HOOK" '
+if "$JQ" --arg name "$HOOK_NAME" --arg cmd "$HOOK_CMD" '
 	.[$name] = ((if (.[$name] | type) == "object" then .[$name] else {} end) + {SessionStart: [{type: "command", command: $cmd, timeout: 15}]})
 ' "$HOOKS_FILE" > "$tmp" && "$JQ" -e 'type == "object"' "$tmp" >/dev/null 2>&1 && cat "$tmp" > "$HOOKS_FILE"; then
 	rm -f "$tmp"
