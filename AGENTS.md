@@ -1,5 +1,7 @@
 # Personal OS
 
+**Visibility:** the GitHub repo `alisalemx/personal-os` is public, so anyone can read its files, commit messages, and history.
+
 This folder is the Personal OS workspace: the MCP server, the Mac sync job, the starter for
 a new notes repo, and `setup.sh`. Once set up, it also holds the owner's notes in `kb/`,
 which is a separate private repo that this one ignores.
