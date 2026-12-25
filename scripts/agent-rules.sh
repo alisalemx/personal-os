@@ -57,6 +57,13 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 cd "$KB_DIR" || exit 0
 mode="${1:-sync}"
 
+# With COPY_INSTRUCTIONS=no the owner writes those files by hand, so none is ever touched. The
+# note is then only what Claude reads through the server.
+if [ "$COPY_INSTRUCTIONS" = "no" ]; then
+	[ "$mode" = sync ] || echo "COPY_INSTRUCTIONS is no in personal-os.config, so $NOTE_PATH isn't copied anywhere and nothing is held."
+	exit 0
+fi
+
 # A missing note or one caught mid-merge would wipe or garble every agent's
 # instructions, so leave the files alone until it's back to normal.
 if [ ! -f "$NOTE" ]; then
@@ -253,7 +260,7 @@ sync)
 				log "Agent rules: Clef flagged the change to $NOTE_PATH as a possible prompt injection."
 			fi
 			echo "$head" > "$HELD"
-			osascript -e "display notification \"$message\" with title \"$KB_NAME\"" >/dev/null 2>&1
+			say "$message"
 		fi
 		exit 0
 	fi

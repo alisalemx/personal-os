@@ -36,7 +36,8 @@ A new kind of note needs {{OWNER}}'s agreement and a new template in `_templates
 template's path is the folder's, like `_templates/work/projects.md`). New kinds go inside
 `work/` or `life/` unless they belong to both. Through the MCP server, `define_note_type`
 adds the template and a row to the table above, and `add_field` adds a field. Folders and
-fields are only ever added, never removed or renamed.
+fields are only ever added that way. {{OWNER}} can rename or remove one on the Mac, where the
+template, the notes, their links, and the table above change together.
 
 ## Subfolders
 
@@ -63,6 +64,13 @@ folder. Anything else about the project is its own note there, one per topic.
 
 When a project has a code repo, put the repo's GitHub address in the note's `links`. Claude
 Code on the Mac then shows the note to every session that starts in that repo.
+
+## Follow-ups
+
+A person note's `waiting` field lists what's open between them and {{OWNER}}, one line each,
+like `2026-02-03 them: send the signed lease` or `2026-02-05 me: reply about the trip`. The date
+is when to follow up. Remove a line once it's done. Through the MCP server, `list_waiting` shows
+them all.
 
 ## Finding things
 

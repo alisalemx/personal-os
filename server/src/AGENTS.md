@@ -51,6 +51,21 @@ are in this folder unless they say otherwise.
 - A note can't take a name the Mac reads as instructions, like `claude.md`. `../AGENTS.md`
   lists the names and says why.
 
+## Waiting on people
+
+- A person note's `waiting` field lists its open follow-ups, one line each:
+  `YYYY-MM-DD them: what` when they owe the owner something, `YYYY-MM-DD me: what` when the
+  owner owes them. The date is when to follow up. The format lives in the template's comment, so
+  `create_note` shows it. An owner who doesn't want it takes the field out of the template.
+- `list_waiting` reads the lines from the index (`waitingRows` in `search.ts`) and groups them
+  into overdue, due today, and coming up (`waiting.ts`). A line that doesn't fit the format, or
+  whose date isn't a real day, is listed apart, so a typo shows up. YAML turns an unquoted line
+  like `- 2026-12-29 them: intro` into a one-key map, and that's read back into the line.
+- With no `side` it lists everyone and marks a person on the life side only as "personal". With
+  one, it lists that side and the people on both. It always knows the side, whatever
+  `SEPARATE_WORK_AND_LIFE` says.
+- It looks only in `people/`, at notes with the type `person`.
+
 ## Moves, links, and the archive
 
 - Links are fixed on every move and archive. The index keeps a `links` table (which note
@@ -87,7 +102,11 @@ are in this folder unless they say otherwise.
   a side if one holds 70% of their weight. The other side is left out, and any of its
   notes that ranked in the top 3 overall are named by title only, so Claude opens
   personal notes on purpose. A question that's unclear both ways sees both sides.
-- Notes in `people/` and `inbox/` get a side when they're indexed (the `side` column):
+- `SEPARATE_WORK_AND_LIFE` set to `no` in `../wrangler.jsonc` turns that off (`keepsSidesApart`),
+  and the `search` tool's description changes with it. It's for an owner whose notes don't
+  split that way. Any other value, or none, leaves it on.
+- Notes outside `work/`, `life/`, and `about/`, like the ones in `people/`, `inbox/`, or a
+  top-level folder the owner added, get a side when they're indexed (the `side` column):
   life if tagged `private`, otherwise from comparing the whole note with the same topics.
   Someone who fits both stays on both. `about/` is always both.
 - A cron job runs every minute and re-indexes anything that changed outside the server
@@ -155,6 +174,9 @@ are in this folder unless they say otherwise.
   them. Creating a note returns its folder's whole guide, unless Claude passed the
   guide's current version in `guide_versions`, which gets a one-line reminder. Editing one
   returns a pointer to it. `get_context` shows each guide's version.
+- `get_started` is one text while it fits in 47,000 characters. Once it doesn't
+  (`startedParts` in `parts.ts`), the folders and the rules come first and the `about/` notes
+  move to the next part, since the rules matter most to an assistant that stops after part 1.
 - `get_context` returns everything asked for in one result when it fits in 47,000
   characters, and in parts when it doesn't (`parts.ts`). `read_note` does the same with a long
   note. Guides and notes keep the order
@@ -188,6 +210,14 @@ csv; up to 20 MB each). All the rules are in `files.ts`.
   20 MB cap, whatever size they claim. The sandbox can only reach the server when its host
   (from `PUBLIC_URL`) is in claude.ai's allowed domains for code execution. `save_file`
   can also fetch a file from a web address.
+- A Claude Code session in the cloud can push to the notes repo but often can't reach the
+  upload link, since its network allows only the hosts its environment lists. So the link's
+  reply also gives git commands that put the file alone on a branch named
+  `upload/<name>-<4 random hex>`, without touching the session's checkout, and `save_file` with
+  `from_branch` takes it from there (`saveFromBranch`). The branch has to hold exactly one file,
+  so a real branch or a stale clone can't be swept in. The file gets the same type and size
+  checks as an upload, and the branch is deleted afterwards. The push command writes `${commit}`
+  with braces, since zsh reads `$commit:r` as a modifier.
 - Claude Code on the Mac uses the same upload link. The Mac's copy of the notes can be up
   to 2 minutes behind GitHub, so copying a file into `kb/` by hand right after a change
   through the server could clash with it.
@@ -200,7 +230,7 @@ csv; up to 20 MB each). All the rules are in `files.ts`.
   username can't be reclaimed by someone else (`ALLOWED_GITHUB_IDS` in
   `../wrangler.jsonc`).
 - Sign-in only returns to the hosts in `ALLOWED_REDIRECT_HOSTS` (Claude's, unless the owner
-  adds one, like Antigravity's) or an app on the same computer (localhost), so an app posing as Claude can't collect a token.
+  adds one, like Antigravity's or ChatGPT's) or an app on the same computer (localhost), so an app posing as Claude can't collect a token.
 - The GitHub sign-in token is thrown away. Sign-in only proves who you are. The server
   writes with its own token, limited to the notes repo.
 - Refresh tokens last 90 days after last use.

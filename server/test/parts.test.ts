@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inParts, textInParts } from "../src/parts";
+import { inParts, PART_CHARS, startedParts, textInParts } from "../src/parts";
 
 const guide = (name: string, body: string) => ({ heading: `# Guide: ${name}`, body });
 // A section of about `size` characters under a `## ` heading.
@@ -57,6 +57,35 @@ describe("cutting get_context results into parts", () => {
 		const line = inParts([guide("A", "y".repeat(500))], 120);
 		for (const part of line) expect(part.length).toBeLessThanOrEqual(120);
 		expect(line.map((p, i) => (i ? p.replace("# Guide: A, continued\n\n", "") : p.replace("# Guide: A\n\n", ""))).join("")).toBe("y".repeat(500));
+	});
+});
+
+describe("cutting get_started into parts", () => {
+	const overview = "Today is 2026-12-22.\n\n## Folders\n- about/";
+	const rules = { heading: "## Rules", body: section("Folders", 80).trim() };
+	const about = { heading: "## About Sam", body: `### about/me.md\n\n${"me ".repeat(30).trim()}` };
+
+	it("stays one text while it fits, right up to the limit", () => {
+		const whole = `${overview}\n\n## Rules\n${rules.body}\n\n## About Sam\n${about.body}`;
+		expect(startedParts(overview, [rules, about], whole.length)).toEqual([whole]);
+		expect(startedParts(overview, [rules, about], whole.length - 1).length).toBe(2);
+	});
+
+	it("puts the overview and rules first and moves the about notes to part 2, whole", () => {
+		const parts = startedParts(overview, [rules, about], 200);
+		expect(parts).toHaveLength(2);
+		expect(parts[0].startsWith("Today is 2026-12-22.\n\n## Folders")).toBe(true);
+		expect(parts[0]).toContain(rules.body);
+		expect(parts[0]).not.toContain("## About Sam");
+		expect(parts[1]).toBe(`## About Sam\n\n${about.body}`);
+	});
+
+	it("cuts a section too long for a part, within the limit and without losing a word", () => {
+		const long = { heading: "## Rules", body: Array.from({ length: 9 }, (_, i) => section(`Rule ${i}`, 70)).join("") };
+		const parts = startedParts(overview, [long, about], 200);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(200);
+		const words = (t: string) => t.split(/\s+/).filter((w) => w === "word" || w === "me").length;
+		expect(words(parts.join("\n"))).toBe(words(long.body + about.body));
 	});
 });
 

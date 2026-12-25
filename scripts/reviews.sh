@@ -38,9 +38,6 @@ OLD_HELD="$KB_DIR/.git/personal-os-notes-rules-held"
 NET_LIMIT="${PERSONAL_OS_NET_LIMIT:-300}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
-say() {
-	/bin/bash "$SCRIPTS_DIR/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "$KB_NAME"' -e 'end run' "$1" >/dev/null 2>&1
-}
 
 cd "$KB_DIR" || exit 0
 

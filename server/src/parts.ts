@@ -1,11 +1,12 @@
-// Long get_context and read_note results, cut into parts. Claude Code saves a tool result over
+// Long get_started, get_context, and read_note results, cut into parts. Claude Code saves a tool result over
 // 50,000 characters to a file and shows Claude only its first 2 KB. A tool can declare a higher
 // limit, but the claude.ai connector doesn't pass that on, so each part stays under 50,000 instead.
 // A guide is only cut when it can't fit in a part of its own.
 
 /**
  * The most one part holds, counted the way Claude Code counts a result: the length of its text.
- * It leaves room under 50,000 for the note get_context and read_note put on top of each part.
+ * It leaves room under 50,000 for the note each tool puts on top of a part. ChatGPT's Mac app cuts
+ * the middle out of a result at about 49,000, so it has to stay under that too.
  */
 export const PART_CHARS = 47_000;
 
@@ -88,6 +89,18 @@ export function inParts(items: { heading: string; body: string }[], limit = PART
 	}
 	if (current) parts.push(current.trimEnd());
 	return parts;
+}
+
+/**
+ * What get_started returns. While it fits in one part it's a single text. Once it doesn't, the
+ * overview and the rules come first and the about/ notes move to the next part whole, since the
+ * rules matter most to a client that stops after part 1.
+ */
+export function startedParts(overview: string, sections: { heading: string; body: string }[], limit = PART_CHARS): string[] {
+	const whole = [overview, ...sections.map((s) => `\n${s.heading}\n${s.body}`)].join("\n");
+	if (whole.length <= limit) return [whole];
+	const [first, ...rest] = overview.split("\n");
+	return inParts([{ heading: first, body: rest.join("\n").trim() }, ...sections], limit);
 }
 
 /**

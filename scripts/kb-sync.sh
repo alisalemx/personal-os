@@ -54,14 +54,10 @@ with_limit() { /bin/bash "$SCRIPTS_DIR/limit.sh" "$NET_LIMIT" "$@"; }
 notify() {
 	if [ -f "$NOTIFY_MARKER" ] && [ -z "$(find "$NOTIFY_MARKER" -mmin +30 2>/dev/null)" ]; then return; fi
 	touch "$NOTIFY_MARKER"
-	say "$1"
+	say "$1" "$KB_NAME sync"
 }
 
-# A notification that isn't held back, for things that happen rarely. It runs under a limit
-# too, so the notification about a stuck run can't get stuck itself.
-say() {
-	/bin/bash "$SCRIPTS_DIR/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' "$1" "$KB_NAME sync" >/dev/null 2>&1
-}
+# say, from config.sh, sends a notification that isn't held back, for things that happen rarely.
 
 # The sync itself runs as a copy of this script under RUN_LIMIT. If it's still going by then,
 # it's stopped along with everything it started, and a notification goes out. The log gets
@@ -89,8 +85,10 @@ fi
 
 # Whatever happens below, finish by copying the AI instructions note into the agent
 # files, so an edit reaches them even while offline or stuck on a conflict. Then link the
-# skills kept in the knowledge base into ~/.agents/skills/, Claude Code, and Antigravity.
-trap 'KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/agent-rules.sh"; KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/link-skills.sh"' EXIT
+# skills kept in the knowledge base into ~/.agents/skills/, Claude Code, and Antigravity, and
+# refresh the copy of the Personal OS skill in ChatGPT's plugin. Last, notice when the project
+# note hook has gone from Claude Code's settings.
+trap 'KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/agent-rules.sh"; KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/link-skills.sh"; /bin/bash "'"$SCRIPTS_DIR"'/chatgpt-skill.sh"; KB_DIR="$KB_DIR" /bin/bash "'"$SCRIPTS_DIR"'/hook-watch.sh"' EXIT
 
 # Log a failure, and notify once it has lasted 10 minutes (5 runs).
 failing() {
@@ -146,7 +144,7 @@ if [ -n "$too_big" ]; then
 		git reset -q -- "$f"
 		grep -qxF -- "$f" "$TOO_BIG_MARKER" 2>/dev/null && continue
 		log "Left out a file over 50 MB: $f"
-		say "A file in the knowledge base is over 50 MB, so it isn't synced: $f"
+		say "A file in the knowledge base is over 50 MB, so it isn't synced: $f" "$KB_NAME sync"
 	done <<<"$too_big"
 	printf '%s\n' "$too_big" > "$TOO_BIG_MARKER"
 elif [ "$add_status" -eq 0 ]; then
@@ -193,8 +191,8 @@ if [ -n "$before_fetch" ]; then
 	rules_changed="$(git log --format='@@%an' --name-only "$before_fetch..origin/$BRANCH" -- "${watched[@]}" \
 		| awk -v who="$SERVER_AUTHOR" '/^@@/ { mine = (substr($0, 3) == who); next } NF && mine' | sort -u)"
 	if [ -n "$rules_changed" ]; then
-		log "Rules changed through Claude:"$'\n'"$rules_changed"
-		say "The notes rules were changed through Claude: $(echo "$rules_changed" | tr '\n' ',' | sed 's/,$//; s/,/, /g'). Claude follows them everywhere."
+		log "Files Claude follows were changed through Claude:"$'\n'"$rules_changed"
+		say "Claude follows these files, and they were changed through Claude: $(echo "$rules_changed" | tr '\n' ',' | sed 's/,$//; s/,/, /g'). If you didn't ask for that, ask Claude to undo it." "$KB_NAME sync"
 	fi
 fi
 

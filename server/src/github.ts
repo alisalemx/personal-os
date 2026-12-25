@@ -241,6 +241,29 @@ export class Repo {
 		}
 	}
 
+	/** Every file on a branch other than the main one, with its size, or null when there's no such branch. */
+	async branchFiles(branch: string): Promise<{ path: string; sha: string; size: number }[] | null> {
+		let tip: string;
+		try {
+			tip = (await this.api<{ object: { sha: string } }>(`/git/ref/heads/${encodePath(branch)}`)).object.sha;
+		} catch (e) {
+			if (e instanceof GitHubError && e.status === 404) return null;
+			throw e;
+		}
+		const headCommit = await this.api<{ tree: { sha: string } }>(`/git/commits/${tip}`);
+		const res = await this.api<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
+			`/git/trees/${headCommit.tree.sha}?recursive=1`,
+		);
+		if (res.truncated) throw new UserError(`${branch} holds too many files to list. An upload branch holds one file.`);
+		return res.tree.filter((e) => e.type === "blob").map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 }));
+	}
+
+	/** Delete a branch other than the main one. */
+	async deleteBranch(branch: string): Promise<void> {
+		if (branch === this.env.KB_BRANCH) throw new Error("Refusing to delete the main branch.");
+		await this.api(`/git/refs/heads/${encodePath(branch)}`, { method: "DELETE" });
+	}
+
 	/** The open pull requests that change this file, oldest first. */
 	async openReviews(path: string): Promise<{ url: string; number: number }[]> {
 		const q = new URLSearchParams({ state: "open", base: this.env.KB_BRANCH, per_page: "100", sort: "created", direction: "asc" });

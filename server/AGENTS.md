@@ -24,7 +24,9 @@ The server writes notes in the template folders (live or archived), the files be
 them, guides (body edits through `edit_note`), and templates (new folders and fields,
 add-only). Keep it to those. It never writes `CONVENTIONS.md` to the main branch: a change
 to it goes on a `review/` branch with a pull request, and the owner's merge is what puts it
-on main (`src/AGENTS.md`, under "Rules and guides"). It must never change `_skills/`,
+on main (`src/AGENTS.md`, under "Rules and guides"). Besides `main` and its own `review/`
+branches, it touches only `upload/` branches: `save_file` reads the one file on one, and deletes
+the branch once the file is on main. It must never change `_skills/`,
 `AGENTS.md`, `README.md`, or Obsidian's settings in the notes repo, and putting one back
 to an earlier version counts as a change. Claude Code on the Mac runs those skills and
 follows those files, and it can run commands there, while nothing holds a change to them
@@ -124,8 +126,8 @@ server doesn't list, search, or serve the owner's own skills in `_skills/`.
   Bundling it too would duplicate every tool and sign-in there.
 - Don't also install the plugin in Claude Code itself (`claude plugin install`). A local
   install takes precedence over the one synced from claude.ai and never updates with it.
-- Antigravity uses the same skill through a link (`../scripts/antigravity-setup.sh`), so word
-  it for any assistant.
+- Antigravity uses the same skill through a link, and the ChatGPT app through a copy that the
+  Mac's sync refreshes (`../docs/AGENT-PLUGINS.md`), so word it for any assistant.
 - The workspace repo is also a plugin marketplace (`../.claude-plugin/marketplace.json`),
   so the plugin updates from GitHub. It's added once in Customize → Plugins → Add
   marketplace, with the owner's copy of the repo.
@@ -155,7 +157,10 @@ a test with every fix. Beyond that, test in two steps.
 
 A Claude session that was already connected keeps the tool descriptions it loaded before
 a deploy. Its calls still reach the new code, and it sends a parameter its old schema
-doesn't have as text, so a new number parameter accepts text too (`z.coerce.number()`).
+doesn't have as text, so a new number parameter accepts text too (`z.coerce.number()`). A new
+tool can take a while to appear in it, so a missing one doesn't mean the deploy failed. ChatGPT
+keeps its own copy of the tool list for ordinary chats, and its connector settings have a button
+to refresh it.
 
 ## Limits
 
@@ -169,8 +174,9 @@ doesn't have as text, so a new number parameter accepts text too (`z.coerce.numb
   can't turn into an error once it's committed. Keep it that way: after a write has gone
   through, nothing should be able to turn the result into an error.
 - Claude Code saves a tool result over 50,000 characters to a file and shows Claude only
-  the start of it, so `get_context` and `read_note` return a long result in parts
-  (`src/parts.ts`). The other tools return one result, and `get_started` grows with
+  the start of it. The ChatGPT Mac app cuts the middle out of one over about 49,000. So
+  `get_started`, `get_context`, and `read_note` return a long result in parts of up to 47,000
+  (`src/parts.ts`). The other tools return one result. `get_started` grows with
   `CONVENTIONS.md` and the `about/` notes.
 - D1 bills by rows read, and Workers Free stops reads for the day at its limit. A query that
   can't use an index reads the whole table, so check a new query's `rows_read`, and replay

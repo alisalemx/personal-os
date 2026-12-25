@@ -8,7 +8,8 @@ launchd runs `kb-sync.sh` every 2 minutes on every Mac
 (`~/Library/LaunchAgents/com.personal-os.sync.plist`, written by `setup.sh`). One run does
 these things in order: it updates this repo when `AUTO_UPDATE` is on, syncs the notes
 (and notices pull requests for the notes rules), copies the owner's global AI
-instructions, and links the owner's skills. The log is
+instructions, links the owner's skills, refreshes the skill in ChatGPT's plugin, and checks
+that the project note hook is still there. The log is
 `~/Library/Logs/personal-os-sync.log`.
 
 ## Settings (`config.sh`)
@@ -17,7 +18,10 @@ Every script reads `config.sh` first. It loads `personal-os.config` from the top
 workspace, which `setup.sh` writes the first time it runs and git ignores, and fills in a
 fallback for anything the file leaves out. The settings are the owner's name and the
 knowledge base's name (which go into every notification and every message Claude reads),
-the notes repo, `AUTO_UPDATE`, and the launchd job's name. `SERVER_AUTHOR`, the commit
+the notes repo, `AUTO_UPDATE`, `COPY_INSTRUCTIONS`, `PROJECT_NOTES`, and the launchd job's name.
+A setting that's missing keeps the behavior from before it existed. `docs/CUSTOMIZING.md`
+describes each one for the owner, so update it with a new one. `config.sh` also has `say`, which
+every script uses for a notification, and `public_url`, the server's address. `SERVER_AUTHOR`, the commit
 author the scripts use to tell changes made through Claude apart, is built from the
 knowledge base's name, the same way the server builds it in `server/src/github.ts`. The
 two only match while `KB_NAME` here and in `server/wrangler.jsonc` are the same.
@@ -149,7 +153,10 @@ edit the note, never the files. OpenCode falls back to `~/.claude/CLAUDE.md` onl
 has no `AGENTS.md` of its own, so it gets its own copy. Every Mac also gets a shared copy at
 `~/.agents/AGENTS.md`. No agent reads it by itself, so point an agent at it when setting
 one up.
-The copy is skipped while the note is missing or has merge conflict markers.
+The copy is skipped while the note is missing or has merge conflict markers, and always with
+`COPY_INSTRUCTIONS=no`, which leaves the agents' files to the owner. The reminder to review a
+pull request for the notes rules goes in those same files, so it's off then too, and only the
+notification is left.
 
 An edit made on the Mac reaches every file within 2 minutes. An edit made through
 Claude (from a phone, say) is held instead, until the owner approves it in Claude Code
@@ -187,36 +194,30 @@ in those folders is touched, and skills installed any other way stay where they 
 ## The project note hook (`project-context.sh`)
 
 A Claude Code SessionStart hook that shows a session the project note whose `links` field
-holds the repo's GitHub URL, so a public repo never names the knowledge base. Its header says what it
+holds the repo's GitHub URL. It looks in every folder of live notes, whatever they're called, so
+it doesn't depend on `work/`. The link lives in the notes, so a public repo never names the knowledge base. Its header says what it
 prints and how to test it. `setup.sh` adds it to `~/.claude/settings.json` through
 `claude-hooks.sh`. The sync never adds it, since a background job that writes hooks into
 Claude Code's settings could make Claude Code run anything.
 
-## Antigravity's plugin and session hook (`antigravity-setup.sh`, `antigravity-context.sh`)
+`hook-watch.sh` runs at the end of every sync and notices when the hook has gone from the
+settings, since sessions would otherwise start without the note and nothing would say so. It
+sends one notification and logs the time, and never writes the settings itself. `check-mac.sh`
+reports it too. `PROJECT_NOTES=no` turns the hook off, and `claude-hooks.sh remove` takes it
+out.
 
-`antigravity-setup.sh` sets Antigravity up to use Personal OS. `setup.sh` runs it, and it
-does nothing until the server is deployed, so run it again after that. The sync never runs
-it, for the same reason it never writes Claude Code's settings. It makes two things:
+## Antigravity and ChatGPT
 
-- **The plugin,** in `~/.gemini/config/plugins/personal-os/`: `plugin.json`, the connector in
-  `mcp_config.json`, and the skill as a link to `server/plugin/skills/personal-os`. It writes
-  a plugin file only when it's missing, and moves a different copy of the skill aside to
-  `personal-os.before-personal-os` rather than replace it.
-- **The hook,** registered as `personal-os-context` in `~/.gemini/config/hooks.json`. Its command
-  is a shell command line, so the path is quoted. An entry turned off with
-  `"enabled": false` stays off, and an entry by that name that this script didn't write is
-  left alone.
+Both are opt-in. `docs/AGENT-PLUGINS.md` covers their setup scripts, the shared session hook,
+and the skill copy that `chatgpt-skill.sh` refreshes in every sync.
 
-Signing in also needs `antigravity.google` in the server's `ALLOWED_REDIRECT_HOSTS`, which
-the owner adds.
+## Checking a Mac (`check-mac.sh`)
 
-`antigravity-context.sh` loads the `about/` notes except `preferences.md` (Antigravity has it
-from `~/.gemini/AGENTS.md`) and the repo's project note. It frames everything as reference
-material, since the text arrives as a system message and the `about/` notes can be changed
-through Claude without approval. It does nothing once the plugin folder is gone.
-
-To test it, pipe `{"workspacePaths": ["<a repo>"]}` into it. `ANTIGRAVITY_HOME` points
-`antigravity-setup.sh` at a scratch `~/.gemini`, and `WRANGLER` at a scratch `wrangler.jsonc`.
+It prints one line per part, "ok" or "PROBLEM" with what to do, and changes nothing. Run it from
+the main folder, not a worktree, since it looks for the main folder's paths. It also compares
+`KB_NAME` and `KB_REPO` with `server/wrangler.jsonc`, because the hold on changes made through
+Claude depends on the names matching. Parts the owner turned off count as ok, and Antigravity
+and ChatGPT are only checked where they're set up.
 
 ## What the scripts remember
 
@@ -234,6 +235,7 @@ They keep their state in `kb/.git/`, where the notes sync never commits it:
 | `personal-os-skills-taken`  | The skill names already taken in `~/.claude/skills/` |
 | `personal-os-agents-skills-taken` | The same for `~/.agents/skills/` |
 | `personal-os-gemini-skills-taken` | The same for `~/.gemini/config/skills/` |
+| `personal-os-hook` | Whether the project note hook was there at the last sync |
 
 ## Testing a change
 
@@ -243,21 +245,19 @@ Test before pushing. With `AUTO_UPDATE` on, `main` here runs on every Mac within
   made here is live within 2 minutes, committed or not, so work in a git worktree until
   it's tested.
 - Check the syntax with `bash -n`.
-- Run the sync against a scratch copy, never the real notes. Make a bare repo and a
-  clone of it with one commit pushed, then run
-  `PERSONAL_OS_UPDATED=1 KB_DIR=<clone> /bin/bash scripts/kb-sync.sh`. `PERSONAL_OS_UPDATED=1`
-  skips the pull of this repo.
-- To count notifications without showing any, put a stand-in `osascript` first on
-  `PATH` that writes its last argument to a file.
-- `PERSONAL_OS_NET_LIMIT`, `PERSONAL_OS_RUN_LIMIT` (seconds), and
-  `PERSONAL_OS_HELD_MINUTES` set the limits for a test.
-- For a dead connection, point a scratch repo's `origin` at a local port that accepts
-  connections and never answers (`ssh://git@127.0.0.1:<port>/x.git` or http). To reach
-  the fetch in `workspace-update.sh`, run from a scratch clone on `main` with a `kb/`
-  clone inside it and `AUTO_UPDATE=yes`, since a worktree's branch skips that fetch.
-- A run still ends with `agent-rules.sh` and `link-skills.sh`, which write under
-  `~/.claude/`, `~/.agents/`, and other agents' folders. Point `HOME` at a scratch folder
-  too, so the real files are left alone.
+- Run `scripts/test-sync.sh`. It takes about 15 seconds and runs the whole sync on throwaway
+  copies, with its own notes repo, "GitHub", home folder, and stand-in for `osascript`, so it
+  touches no real files and shows no notifications. Give it a word to run only the tests with
+  that word in their name. Add a test there with every fix, and see it fail without the fix.
+- `PERSONAL_OS_CONFIG` points the scripts at a scratch settings file, and `KB_DIR` at a scratch
+  copy of the notes. `PERSONAL_OS_NET_LIMIT`, `PERSONAL_OS_RUN_LIMIT` (seconds), and
+  `PERSONAL_OS_HELD_MINUTES` set the limits. `PERSONAL_OS_UPDATED=1` skips the pull of this repo.
+- The tests don't cover `workspace-update.sh`. To reach it, run from a scratch clone on `main`
+  with a `kb/` clone inside it and `AUTO_UPDATE=yes`.
+- They don't cover `setup.sh` either. Run it from a scratch copy of this folder with `HOME` at a
+  scratch folder, stand-ins for `gh`, `launchctl`, and `claude` first on `PATH`, and a
+  `url.<folder>.insteadOf` line in the scratch `.gitconfig` that points GitHub at local bare
+  repos.
 
 ## Safety reasons worth keeping
 

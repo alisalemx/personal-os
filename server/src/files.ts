@@ -152,8 +152,11 @@ export function checkTarget(target: FileTarget, tree: TreeMap, schema: Schema) {
 	if (tree.has(target.path)) throw new UserError(`There's already a file at ${target.path}. Pick another file name.`);
 }
 
-/** Save the file and link it from its note, as one change. */
-export async function saveFile(env: Env, schema: Schema, target: FileTarget, bytes: Uint8Array) {
+/**
+ * Save the file and link it from its note, as one change. `blobSha` is the file's blob when it's
+ * already in the repo (on an upload branch), so the bytes aren't sent to GitHub a second time.
+ */
+export async function saveFile(env: Env, schema: Schema, target: FileTarget, bytes: Uint8Array, blobSha?: string) {
 	const repo = new Repo(env);
 	const path = settlePath(target.path, bytes);
 	let placed = true;
@@ -162,10 +165,7 @@ export async function saveFile(env: Env, schema: Schema, target: FileTarget, byt
 		const link = fileLink(target.note, path, target.caption);
 		const linked = linkFromNote(target.note, await repo.blob(current.get(target.note)!), [{ link, section: target.section }], today(env.TIMEZONE));
 		placed = linked.missing.length === 0;
-		return [
-			{ path, bytes },
-			{ path: target.note, content: linked.text },
-		];
+		return [blobSha ? { path, blobSha } : { path, bytes }, { path: target.note, content: linked.text }];
 	});
 	const where = target.section && !placed ? ` There was no "${target.section}" section, so the link went at the end.` : "";
 	return {
@@ -173,6 +173,73 @@ export async function saveFile(env: Env, schema: Schema, target: FileTarget, byt
 		sha,
 		message: `Saved ${path} (${mb(bytes.length)}) and linked it from ${target.note} as one change (${sha.slice(0, 7)}). undo_change reverses both.${where}`,
 	};
+}
+
+// ---------- Upload branches ----------
+// A Claude Code session in the cloud can push to the notes repo but may not reach the server's upload
+// link, since its network allows only the hosts its environment lists. So it pushes the file alone
+// to a branch named upload/<something>, and save_file takes it from there onto the main branch with
+// its link, as one commit, then deletes the branch. The branch holds nothing but the file, so a real
+// branch can't be swept in by mistake, and pushing to it never touches the main branch.
+
+export const UPLOAD_BRANCH_PREFIX = "upload/";
+
+/** A branch name save_file may take a file from: upload/ and a plain name after it. */
+export function checkUploadBranch(input: string): string {
+	const branch = input.trim().replace(/^refs\/heads\//, "");
+	const rest = branch.slice(UPLOAD_BRANCH_PREFIX.length);
+	if (!branch.startsWith(UPLOAD_BRANCH_PREFIX) || !/^[a-z0-9][a-z0-9._-]*$/i.test(rest) || rest.includes("..") || rest.endsWith(".lock")) {
+		throw new UserError(`from_branch has to be an upload branch, named ${UPLOAD_BRANCH_PREFIX}<name> with letters, numbers, dots, hyphens, or underscores in the name, like ${UPLOAD_BRANCH_PREFIX}floor-plan.`);
+	}
+	return branch;
+}
+
+/**
+ * A fresh upload branch for a file, like upload/floor-plan-a3f9. The random end means a retry,
+ * after a refused file or a branch that couldn't be deleted, never collides with the last push.
+ */
+export function uploadBranchFor(fileName: string): string {
+	const base = fileName.replace(/\.[^.]+$/, "").slice(0, 60);
+	const suffix = [...crypto.getRandomValues(new Uint8Array(2))].map((b) => b.toString(16).padStart(2, "0")).join("");
+	return `${UPLOAD_BRANCH_PREFIX}${base}-${suffix}`;
+}
+
+/**
+ * The commands that put one file alone on an upload branch, without touching the session's checkout.
+ * Chained with &&, since a failed step would leave $commit empty, and `git push origin ":refs/heads/..."`
+ * is git's way to delete a branch, which would hide the real error.
+ */
+export function uploadBranchCommands(branch: string, fileName: string): string {
+	return [
+		`blob=$(git hash-object -w "<path to the file>") &&`,
+		`tree=$(printf '100644 blob %s\\t%s\\n' "$blob" "${fileName}" | git mktree) &&`,
+		`commit=$(git commit-tree "$tree" -m "Upload ${fileName}") &&`,
+		`git push origin "\${commit}:refs/heads/${branch}"`,
+	].join("\n");
+}
+
+/** Take the one file on an upload branch, save it with its link as one change, then delete the branch. */
+export async function saveFromBranch(env: Env, schema: Schema, target: FileTarget, from: string) {
+	const repo = new Repo(env);
+	const branch = checkUploadBranch(from);
+	const files = await repo.branchFiles(branch);
+	if (!files) throw new UserError(`There's no branch ${branch} in the notes repo. Push the file to it first, then call save_file again.`);
+	if (files.length !== 1) {
+		throw new UserError(
+			`${branch} holds ${files.length} files. An upload branch holds just the file being saved, so it can't sweep in anything else. Push the file alone with the commands save_file gives, to a new upload branch.`,
+		);
+	}
+	const [file] = files;
+	if (file.size > MAX_FILE_BYTES) throw new UserError(`The file is ${mb(file.size)}. ${names.kb} keeps files up to ${mb(MAX_FILE_BYTES)}.`);
+	const bytes = new Uint8Array(await (await repo.blobBytes(file.sha)).arrayBuffer());
+	const saved = await saveFile(env, schema, target, bytes, file.sha);
+	try {
+		await repo.deleteBranch(branch);
+		return { ...saved, message: `${saved.message} Deleted ${branch}.` };
+	} catch (e) {
+		console.error(`Deleting ${branch} failed`, e);
+		return { ...saved, message: `${saved.message} Deleting ${branch} failed, so it's still there. It does no harm, and ${names.owner} can delete it on GitHub.` };
+	}
 }
 
 // ---------- Upload links ----------

@@ -7,6 +7,7 @@
 # like `links: [https://github.com/sam/recipes]`. The link lives in the notes, so a repo
 # never has to name the knowledge base, which matters for public repos.
 #
+# - It looks in every folder of live notes, whatever the owner has named them.
 # - No GitHub remote, or no note that links to it: prints nothing.
 # - A match: prints where the note is, the other notes in its folder, and the note itself,
 #   cut to fit under Claude Code's 10,000-character limit for hook output.
@@ -30,7 +31,7 @@ CACHE_DAYS=7
 # The note's own text gets this many characters. The lines around it take about 1,500 more.
 NOTE_LIMIT=7000
 
-[ -d "$KB_DIR/work" ] || exit 0
+[ -d "$KB_DIR/.git" ] || exit 0
 
 input="$(cat)"
 cwd="$(printf '%s' "$input" | /usr/bin/jq -r '.cwd // empty' 2>/dev/null)"
@@ -52,7 +53,8 @@ header() { awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit } N
 notes=""
 while IFS= read -r file; do
 	header "$file" | grep -iqE "^links:.*$pattern|^ *- *[\"']?https?://(www\.)?$pattern" && notes="$notes$file"$'\n'
-done < <(grep -rilE --include='*.md' "$pattern" "$KB_DIR/work" "$KB_DIR/life" 2>/dev/null | grep -v '/files/' | sort)
+done < <(grep -rilE --include='*.md' \
+	--exclude-dir=archive --exclude-dir=files --exclude-dir='_*' --exclude-dir='.*' "$pattern" "$KB_DIR" 2>/dev/null | sort)
 [ -n "$notes" ] || exit 0
 
 # Public, private, or internal, from GitHub, kept for a week.

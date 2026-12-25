@@ -429,7 +429,10 @@ export type NoteRow = {
 
 export type SearchHit = NoteRow & { heading: string; snippet: string; matchedBy: string; side: Side | null };
 
-type Side = "work" | "life";
+export type Side = "work" | "life";
+
+/** Whether a search leaves the other side out. SEPARATE_WORK_AND_LIFE in wrangler.jsonc turns it off with "no". */
+export const keepsSidesApart = (env: Pick<Env, "SEPARATE_WORK_AND_LIFE">) => env.SEPARATE_WORK_AND_LIFE?.trim().toLowerCase() !== "no";
 
 // Work and life notes are kept apart in search. Notes in shared folders (people/, inbox/) get a side
 // when they're indexed; about/ is always both.
@@ -606,7 +609,7 @@ export async function searchNotes(
 	// holding most of the weight among the top 3 work and life matches). The other side's notes are
 	// held back. Its strongest ones (in the top 3 overall) are
 	// named by title only, so Claude opens them on purpose rather than pulling them in by accident.
-	const side = opts.folders?.length ? undefined : ((await vectorSide(env, await queryVector)) ?? dominantSide(ranked));
+	const side = opts.folders?.length || !keepsSidesApart(env) ? undefined : ((await vectorSide(env, await queryVector)) ?? dominantSide(ranked));
 	if (!side) return { hits: ranked.slice(0, opts.limit).map((e) => e.hit) };
 	const same = ranked.filter((e) => e.hit.side !== otherOf(side));
 	const otherSide = ranked
@@ -795,4 +798,23 @@ export async function linkedFrom(env: Env, paths: string[]): Promise<Map<string,
 		.all<{ target: string; source: string }>();
 	for (const r of results) out.set(r.target, [...(out.get(r.target) ?? []), r.source]);
 	return out;
+}
+
+/**
+ * The live person notes with something in their waiting field, for list_waiting, with their side.
+ * `side` keeps to one side the way search does: someone on both sides (side NULL) shows on either.
+ * `folder = 'people'` lets D1 use notes_folder_updated, so it reads only the people rows,
+ * not the whole table. Every person note is in that folder, a subfolder's main note like
+ * people/jordan/jordan.md included, since a note's folder is the deepest one with a template.
+ */
+export async function waitingRows(env: Env, side?: Side) {
+	const { results } = await env.DB.prepare(
+		`SELECT path, title, fields, side FROM notes
+		 WHERE folder = 'people' AND archived = 0 AND type = 'person'
+		   AND json_extract(fields, '$.waiting') IS NOT NULL AND json_extract(fields, '$.waiting') NOT IN ('', '[]')
+		   AND (?1 IS NULL OR side IS NULL OR side = ?1)`,
+	)
+		.bind(side ?? null)
+		.all<{ path: string; title: string; fields: string; side: Side | null }>();
+	return results;
 }

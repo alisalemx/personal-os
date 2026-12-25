@@ -1,7 +1,8 @@
 #!/bin/bash
-# Sets Antigravity up to use Personal OS on this Mac. setup.sh runs it, and a Mac set up
-# earlier runs it once. The sync never does, since a background job that writes plugins
-# and hooks could make an agent run anything.
+# Sets Antigravity up to use Personal OS on this Mac. The owner runs it once on each Mac where
+# they want it, since it lets Google's models read and change the notes. setup.sh only runs it
+# again on a Mac that already has the plugin, to fix its paths. The sync never does, since a
+# background job that writes plugins and hooks could make an agent run anything.
 #
 # 1. Builds the Personal OS plugin in ~/.gemini/config/plugins/personal-os/: plugin.json, the
 #    connector in mcp_config.json, and the personal-os skill as a link to the one in
@@ -33,7 +34,7 @@ HOOK="$SCRIPTS_DIR/antigravity-context.sh"
 HOOK_CMD="'$(printf '%s' "$HOOK" | sed "s/'/'\\\\''/g")'"
 HOOK_NAME="personal-os-context"
 # The server's address, from the settings it's deployed with. WRANGLER points it at a scratch copy.
-PUBLIC_URL="$(sed -nE 's/^[[:space:]]*"PUBLIC_URL":[[:space:]]*"([^"]+)".*/\1/p' "${WRANGLER:-$WORKSPACE/server/wrangler.jsonc}" | head -n 1)"
+PUBLIC_URL="$(public_url)"
 MCP_URL="${PUBLIC_URL%/}/mcp"
 JQ=/usr/bin/jq
 status=0
@@ -58,12 +59,10 @@ write_if_missing() {
 	echo "Added $file."
 }
 
-case "$PUBLIC_URL" in
-"" | *your-subdomain*)
+if [ -z "$PUBLIC_URL" ]; then
 	echo "The server isn't deployed yet, so Antigravity wasn't set up. After the deploy, run scripts/antigravity-setup.sh."
 	exit 0
-	;;
-esac
+fi
 
 mkdir -p "$PLUGIN_DIR/skills"
 
@@ -85,7 +84,7 @@ write_if_missing "$PLUGIN_DIR/mcp_config.json" "$("$JQ" -n --arg url "$MCP_URL" 
 # SKILL.md is the copy Antigravity made, so it's replaced. Anything else is left alone.
 skill="$PLUGIN_DIR/skills/personal-os"
 if [ ! -d "$SKILL_SRC" ]; then
-	echo "! $SKILL_SRC is missing, so the skill wasn't linked. Clone server/ and run this again."
+	echo "! $SKILL_SRC is missing, so the skill wasn't linked. Restore the server/ folder and run this again."
 	status=1
 elif [ -L "$skill" ]; then
 	if [ "$(readlink "$skill")" = "$SKILL_SRC" ]; then

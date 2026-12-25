@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkSet, handleUpload, isSetId, linkFromNote, setFileFor, setLink, uploadLink, type FileSet } from "../src/files";
+import { MAX_FILE_BYTES, checkSet, checkUploadBranch, handleUpload, isSetId, linkFromNote, saveFromBranch, setFileFor, uploadBranchCommands, uploadBranchFor, setLink, uploadLink, type FileSet } from "../src/files";
 import { parseNote, type Schema } from "../src/notes";
 import { fakeGitHub } from "./fake-github";
 
@@ -246,5 +246,111 @@ describe("uploading a set through one link", () => {
 		await setLink(env, set("next.jpg"));
 		expect(count("uploads")).toBe(1);
 		expect(count("upload_files")).toBe(0);
+	});
+});
+
+describe("taking a file from an upload branch", () => {
+	let github: ReturnType<typeof fakeGitHub>;
+	const env = {
+		KB_REPO: "sam-example/samos-notes",
+		KB_BRANCH: "main",
+		KB_GITHUB_TOKEN: "token",
+		COMMIT_AUTHOR_NAME: "Claude (Personal OS)",
+		COMMIT_AUTHOR_EMAIL: "claude@example.com",
+		TIMEZONE: "UTC",
+	} as unknown as Env;
+	const target = { note: NOTE, path: `${DIR}/plan.pdf`, caption: "Floor plan", section: "Books" };
+	const PDF = new TextEncoder().encode("%PDF-1.7 a small pdf");
+
+	beforeEach(() => {
+		github = fakeGitHub({ [NOTE]: noteText });
+		vi.stubGlobal("fetch", github.fetch);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("saves the one file and its link as one commit, reusing its blob, then deletes the branch", async () => {
+		github.pushBranch("upload/plan", { "plan.pdf": PDF });
+		const saved = await saveFromBranch(env, schema, target, "upload/plan");
+		expect(saved.message).toMatch(/^Saved work\/notes\/reading-list\/files\/plan\.pdf .* as one change .* Deleted upload\/plan\.$/);
+		const commits = github.commitsSinceStart();
+		expect(commits).toHaveLength(1);
+		expect(github.bytes(`${DIR}/plan.pdf`)).toEqual(PDF);
+		expect(github.text(NOTE)).toContain("Novels.\n\n[Floor plan](files/plan.pdf)");
+		expect(github.branches.has("upload/plan")).toBe(false);
+		// The bytes already sit in the repo, so they aren't uploaded again.
+		expect(github.log.filter((l) => l === "POST /git/blobs")).toHaveLength(0);
+	});
+
+	it("names the file by what it really is", async () => {
+		github.pushBranch("upload/shot", { "whatever.pdf": PNG });
+		const saved = await saveFromBranch(env, schema, { ...target, path: `${DIR}/shot.pdf` }, "upload/shot");
+		expect(saved.path).toBe(`${DIR}/shot.png`);
+	});
+
+	it("refuses a branch that isn't an upload branch, is missing, or holds more than the file", async () => {
+		expect(() => checkUploadBranch("main")).toThrow(/upload branch/);
+		expect(() => checkUploadBranch("review/conventions-abc")).toThrow(/upload branch/);
+		expect(() => checkUploadBranch("upload/../main")).toThrow(/upload branch/);
+		expect(() => checkUploadBranch("upload/a/b")).toThrow(/upload branch/);
+		expect(checkUploadBranch("refs/heads/upload/floor-plan")).toBe("upload/floor-plan");
+
+		await expect(saveFromBranch(env, schema, target, "upload/none")).rejects.toThrow(/no branch upload\/none/);
+
+		github.pushBranch("upload/stale", { "plan.pdf": PDF, "people/alex-kim.md": new TextEncoder().encode("old") });
+		await expect(saveFromBranch(env, schema, target, "upload/stale")).rejects.toThrow(/holds 2 files/);
+		expect(github.commitsSinceStart()).toHaveLength(0);
+		expect(github.branches.has("upload/stale")).toBe(true);
+	});
+
+	it("refuses a file that isn't a kind the knowledge base keeps, and leaves the branch", async () => {
+		github.pushBranch("upload/zip", { "a.zip": new TextEncoder().encode("hello") });
+		await expect(saveFromBranch(env, schema, target, "upload/zip")).rejects.toThrow(/doesn't look like a pdf/);
+		expect(github.branches.has("upload/zip")).toBe(true);
+	});
+
+	it("suggests a new branch each time, so a retry doesn't collide with the last push", () => {
+		const first = uploadBranchFor("floor-plan.pdf");
+		expect(first).toMatch(/^upload\/floor-plan-[0-9a-f]{4}$/);
+		expect(checkUploadBranch(first)).toBe(first);
+		const names = new Set(Array.from({ length: 20 }, () => uploadBranchFor("plan.pdf")));
+		expect(names.size).toBeGreaterThan(15);
+	});
+
+	it("gives commands that push the file alone and work in bash and zsh", () => {
+		expect(uploadBranchCommands("upload/plan", "plan.pdf").split("\n")).toEqual([
+			`blob=$(git hash-object -w "<path to the file>") &&`,
+			`tree=$(printf '100644 blob %s\\t%s\\n' "$blob" "plan.pdf" | git mktree) &&`,
+			`commit=$(git commit-tree "$tree" -m "Upload plan.pdf") &&`,
+			// Braces, since zsh reads "$commit:r" as a modifier.
+			`git push origin "\${commit}:refs/heads/upload/plan"`,
+		]);
+	});
+
+	it("refuses an empty branch and a file over the size limit, and leaves the branch", async () => {
+		github.pushBranch("upload/empty", {});
+		await expect(saveFromBranch(env, schema, target, "upload/empty")).rejects.toThrow(/holds 0 files/);
+		github.pushBranch("upload/big", { "plan.pdf": new Uint8Array(MAX_FILE_BYTES + 1) });
+		await expect(saveFromBranch(env, schema, target, "upload/big")).rejects.toThrow(/Personal OS keeps files up to 20 MB/);
+		expect(github.commitsSinceStart()).toHaveLength(0);
+		expect(github.branches.has("upload/empty") && github.branches.has("upload/big")).toBe(true);
+		// The size comes from the tree listing, so the big file is never downloaded.
+		expect(github.log.some((l) => l.startsWith("GET /git/blobs/"))).toBe(false);
+	});
+
+	it("still saves the file when deleting the branch fails, and says the branch is still there", async () => {
+		github.pushBranch("upload/plan", { "plan.pdf": PDF });
+		vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) =>
+			init.method === "DELETE" ? new Response(JSON.stringify({ message: "Server Error" }), { status: 500 }) : github.fetch(input, init),
+		);
+		const saved = await saveFromBranch(env, schema, target, "upload/plan");
+		expect(saved.message).toMatch(/as one change .* Deleting upload\/plan failed, so it's still there\./);
+		expect(github.bytes(`${DIR}/plan.pdf`)).toEqual(PDF);
+		expect(github.branches.has("upload/plan")).toBe(true);
+	});
+
+	it("refuses a file that's already there", async () => {
+		github.write(`${DIR}/plan.pdf`, "%PDF old");
+		github.pushBranch("upload/plan", { "plan.pdf": PDF });
+		await expect(saveFromBranch(env, schema, target, "upload/plan")).rejects.toThrow(/already a file/);
 	});
 });

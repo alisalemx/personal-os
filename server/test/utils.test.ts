@@ -30,10 +30,17 @@ describe("where a sign-in may return to", () => {
 		}
 	});
 
-	it("allows Antigravity only once its host is added", () => {
-		const callback = "https://antigravity.google/oauth-callback";
-		expect(isAllowedRedirect(env, callback)).toBe(false);
-		expect(isAllowedRedirect({ ...env, ALLOWED_REDIRECT_HOSTS: "claude.ai,claude.com,antigravity.google" }, callback)).toBe(true);
+	it("allows Antigravity and ChatGPT only once their hosts are added", () => {
+		const added = { ...env, ALLOWED_REDIRECT_HOSTS: "claude.ai,claude.com,antigravity.google,chatgpt.com" };
+		for (const callback of [
+			"https://antigravity.google/oauth-callback",
+			"https://chatgpt.com/connector_platform_oauth_redirect",
+			"https://chatgpt.com/connector/oauth/abc123",
+		]) {
+			expect(isAllowedRedirect(env, callback), callback).toBe(false);
+			expect(isAllowedRedirect(added, callback), callback).toBe(true);
+		}
+		expect(isAllowedRedirect(added, "https://chatgpt.com.evil.example/connector_platform_oauth_redirect")).toBe(false);
 	});
 
 	it("refuses anything else", () => {

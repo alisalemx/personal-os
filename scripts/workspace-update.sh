@@ -36,11 +36,6 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 [ "$AUTO_UPDATE" = "yes" ] || exit 0
 
-# A notification, under a time limit so it can't hold up the sync.
-say() {
-	/bin/bash "$WORKSPACE/scripts/limit.sh" 30 osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "$KB_NAME sync"' -e 'end run' "$1" >/dev/null 2>&1
-}
-
 # The marker's first line is when the hold started, and "notified" is added once the
 # notification has gone out, so there's one until the workspace catches up.
 MARKER="$STATE_DIR/personal-os-update-held"
@@ -53,7 +48,7 @@ held_back() {
 	[ $(( $(date +%s) - since )) -ge $(( HELD_MINUTES * 60 )) ] || return 0
 	echo notified >> "$MARKER"
 	log "Sent a notification: $1"
-	say "$1"
+	say "$1" "$KB_NAME sync"
 }
 
 # The update can replace this file. Bash reads a group in braces whole before running it,

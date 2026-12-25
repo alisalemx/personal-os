@@ -38,6 +38,10 @@ This folder syncs to GitHub automatically every couple of minutes, and the
   from the note. Obsidian puts pasted images there by itself. If this conversation
   changed the note through the {{KB_NAME}} connector, use `save_file` and its upload link
   instead, since `kb/` can be up to 2 minutes behind that change.
+- **A file from a cloud session:** don't commit it with your checkout or push it to `main`,
+  because a cloud session's copy can be behind GitHub, and a push from it can undo newer
+  edits. Call `save_file` for the note. If the session can't reach its upload link, run the git
+  commands its reply gives, then call `save_file` again with `from_branch`.
 - A new kind of note, once {{OWNER}} agrees: add its template in `_templates/` and its row
   to the table in `CONVENTIONS.md`. New guides go in `_guides/`.
 - **Searching the files directly:** leave `archive/` out.
@@ -52,7 +56,7 @@ This folder syncs to GitHub automatically every couple of minutes, and the
 
 `_skills/` holds {{OWNER}}'s own skills, one folder each with a `SKILL.md`, like
 `_skills/weekly-review/`. The sync job links each one into `~/.claude/skills/`,
-`~/.agents/skills/`, and Antigravity's skills folder on every Mac
+`~/.agents/skills/`, and, on a Mac with Antigravity, `~/.gemini/config/skills/`
 (`scripts/link-skills.sh` in the workspace), so the folder here is the skill every agent
 runs and an edit is live as soon as it syncs. Never copy a skill out.
 

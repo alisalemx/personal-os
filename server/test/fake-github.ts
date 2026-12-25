@@ -32,11 +32,22 @@ export function fakeGitHub(files: Record<string, string>, opts: { pullRequests?:
 		const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 		log.push(`${method} ${path}`);
 		if (method === "GET" && path === "/git/ref/heads/main") return json({ object: { sha: head } });
-		if (method === "GET" && path.startsWith("/git/trees/")) {
-			const tree = trees.get(commits.get(path.slice("/git/trees/".length))!.tree)!;
-			return json({ tree: [...tree].map(([p, sha]) => ({ path: p, type: "blob", sha })), truncated: false });
+		if (method === "GET" && path.startsWith("/git/ref/heads/")) {
+			const sha = branches.get(decodeURIComponent(path.slice("/git/ref/heads/".length)));
+			return sha ? json({ object: { sha } }) : json({ message: "Not Found" }, 404);
 		}
-		if (method === "GET" && path.startsWith("/git/blobs/")) return json({ content: blobs.get(path.slice("/git/blobs/".length)) });
+		if (method === "GET" && path.startsWith("/git/trees/")) {
+			const ref = path.slice("/git/trees/".length);
+			const tree = trees.get(ref) ?? trees.get(commits.get(ref)!.tree)!;
+			const size = (sha: string) => Buffer.from(blobs.get(sha)!, "base64").length;
+			return json({ tree: [...tree].map(([p, sha]) => ({ path: p, type: "blob", sha, size: size(sha) })), truncated: false });
+		}
+		if (method === "GET" && path.startsWith("/git/blobs/")) {
+			const content = blobs.get(path.slice("/git/blobs/".length));
+			const headers = new Headers(init.headers);
+			if (headers.get("accept") === "application/vnd.github.raw+json") return new Response(Buffer.from(content!, "base64"));
+			return json({ content });
+		}
 		if (method === "POST" && path === "/git/blobs") {
 			const sha = id("blob");
 			blobs.set(sha, body.content);
@@ -107,6 +118,19 @@ export function fakeGitHub(files: Record<string, string>, opts: { pullRequests?:
 			head = commit;
 		},
 		branches,
+		/** A branch pushed from somewhere else, like a cloud session, holding just these files. */
+		pushBranch: (name: string, files: Record<string, Uint8Array>) => {
+			const tree = new Map<string, string>();
+			for (const [p, bytes] of Object.entries(files)) {
+				const blob = id("blob");
+				blobs.set(blob, Buffer.from(bytes).toString("base64"));
+				tree.set(p, blob);
+			}
+			const [treeSha, commit] = [id("tree"), id("commit")];
+			trees.set(treeSha, tree);
+			commits.set(commit, { tree: treeSha, message: "Pushed", parents: [] });
+			branches.set(name, commit);
+		},
 		pulls,
 		/** A file's text on another branch. */
 		textOn: (branch: string, path: string) => Buffer.from(blobs.get(trees.get(commits.get(branches.get(branch)!)!.tree)!.get(path)!)!, "base64").toString(),

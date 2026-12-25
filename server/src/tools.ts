@@ -20,13 +20,16 @@ import {
 	mb,
 	mimeOf,
 	saveFile,
+	saveFromBranch,
+	uploadBranchCommands,
+	uploadBranchFor,
 	setLink,
 	uploadLink,
 } from "./files";
 import { GitHubError, Repo, type FileChange } from "./github";
 import { readCapped } from "./utils";
 import { planMove } from "./move";
-import { inParts, PART_CHARS, textInParts } from "./parts";
+import { inParts, PART_CHARS, startedParts, textInParts } from "./parts";
 import {
 	ABOUT,
 	ARCHIVE,
@@ -74,6 +77,7 @@ import {
 import {
 	FILE_TYPE,
 	fileText,
+	keepsSidesApart,
 	linkedFrom,
 	listNotes,
 	notesLinkingTo,
@@ -82,6 +86,7 @@ import {
 	startingPoint,
 	syncIndex,
 	tokenExpiry,
+	waitingRows,
 	type NoteRow,
 } from "./search";
 import { logOpen, logSearch } from "./searchlog";
@@ -89,6 +94,7 @@ import { refuseReviewedMove } from "./review";
 import { addField, addNoteType, proposeRules } from "./rules";
 import { checkUndo } from "./undo";
 import { names } from "./names";
+import { collectWaiting, formatWaiting } from "./waiting";
 
 // A function, so it reads the names after index.ts has set them.
 const instructions = () => `${names.kb} is ${names.owner}'s personal knowledge base: how ${names.owner} works, projects, people, and notes, stored as Markdown files in GitHub.
@@ -146,6 +152,20 @@ export function createServer(env: Env): McpServer {
 		const repo = new Repo(env);
 		const tree = await repo.tree(await repo.headSha());
 		return { repo, tree, schema: await loadSchema(repo, tree) };
+	};
+
+	// For a result that comes in parts: every part reads the notes as they were for the first, so an
+	// edit in between can't repeat or skip a section.
+	const notesAt = async (tool: string, version?: string) => {
+		const repo = new Repo(env);
+		const commit = version ?? (await repo.headSha());
+		const tree = await repo.tree(commit).catch((e) => {
+			if (version && e instanceof GitHubError && (e.status === 404 || e.status === 422)) {
+				throw new UserError(`There's no version "${version}". Call ${tool} without part and version to start again.`);
+			}
+			throw e;
+		});
+		return { repo, commit, tree };
 	};
 
 	// Guides shown after a write are loaded before it: the write and the index refresh can use up the
@@ -302,13 +322,22 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Get started",
 			description:
-				`Load ${names.owner}'s profile (about/ notes), the knowledge base rules, the folder overview, today's date, and the list of guides and personal notes (life/) you can load with get_context. Call this once near the start of any conversation where ${names.owner}'s background, work, projects, or life matter, and always before reading or writing notes. When ${names.owner} asks you to remember something, call this first: its "Saving memories" rules say how to save it here.`,
-			inputSchema: z.object({}),
+				`Load ${names.owner}'s profile (about/ notes), the knowledge base rules, the folder overview, today's date, and the list of guides and personal notes (life/) you can load with get_context. Call this once near the start of any conversation where ${names.owner}'s background, work, projects, or life matter, and always before reading or writing notes. When ${names.owner} asks you to remember something, call this first: its "Saving memories" rules say how to save it here. A result too long for one call comes in parts, and each part says how to load the next.`,
+			inputSchema: z.object({
+				// Coerced, because a session that connected before `part` existed sends it as text.
+				part: z.coerce.number().int().min(1).optional().describe("Which part to load, when the result says it comes in parts. Leave out the first time."),
+				version: z
+					.string()
+					.regex(/^[0-9a-f]{40}$/)
+					.optional()
+					.describe("The version the first part named, so every part comes from the same version of the notes."),
+			}),
 			annotations: readOnly,
 		},
-		() =>
+		({ part = 1, version }) =>
 			run(async () => {
-				const { repo, tree, schema } = await context();
+				const { repo, commit, tree } = await notesAt("get_started", version);
+				const schema = await loadSchema(repo, tree);
 				const aboutPaths = [...tree.keys()].filter((p) => isEntryPath(p, ABOUT, schema)).sort();
 				const lifePaths = [...tree.keys()].filter((p) => isEntryPath(p, LIFE, schema)).sort();
 				const listed = new Map(
@@ -369,7 +398,8 @@ export function createServer(env: Env): McpServer {
 				}
 				const inbox = schema.has("inbox") ? count("inbox", 0) : 0;
 				if (inbox > 0) notices.push(`The inbox has ${inbox} item(s) waiting to be sorted.`);
-				const expiry = repo.tokenExpiry ?? (await tokenExpiry(env));
+				// GitHub only names a date for a token that expires. The saved one is in the index, which may be down.
+				const expiry = repo.tokenExpiry ?? (await tokenExpiry(env).catch(() => null));
 				if (expiry) {
 					const days = Math.floor((new Date(expiry).getTime() - Date.now()) / 86_400_000);
 					if (days < 30) notices.push(`Tell ${names.owner}: the GitHub token ${names.kb} uses expires in ${days} days (${expiry}). It needs renewing.`);
@@ -380,7 +410,7 @@ export function createServer(env: Env): McpServer {
 					);
 				}
 
-				return [
+				const overview = [
 					`Today is ${today(env.TIMEZONE)} (${env.TIMEZONE}).`,
 					...(notices.length ? [`\n## Notices\n${notices.map((n) => `- ${n}`).join("\n")}`] : []),
 					`\n## Folders\n${folders}\n- ${ARCHIVE}/: ${archivedTotal} archived notes (not searchable; retired history, never current guidance)`,
@@ -390,9 +420,20 @@ export function createServer(env: Env): McpServer {
 							...lifePaths.map((p) => `- "${p}": ${titles.get(p) || p} (personal, load only when the conversation needs it)`),
 						].join("\n") || "(Nothing yet.)"
 					}`,
-					`\n## Rules\n${conventions.trim()}`,
-					`\n## About ${names.owner}\n${about.map((a) => `### ${a.path}\n\n${a.text.trim()}`).join("\n\n") || "(No about/ notes yet.)"}`,
 				].join("\n");
+				const parts = startedParts(overview, [
+					{ heading: "## Rules", body: conventions.trim() },
+					{ heading: `## About ${names.owner}`, body: about.map((a) => `### ${a.path}\n\n${a.text.trim()}`).join("\n\n") || "(No about/ notes yet.)" },
+				]);
+				if (parts.length === 1 && part === 1) return parts[0];
+				if (part > parts.length) {
+					throw new UserError(`get_started comes in ${parts.length === 1 ? "one part" : `${parts.length} parts`}, so there's no part ${part}.`);
+				}
+				const note =
+					part < parts.length
+						? `Part ${part} of ${parts.length}. This is too long for one result, so it comes in parts. Load the rest now, before you do anything else: call get_started with part ${part + 1} and version "${commit}".`
+						: `Part ${part} of ${parts.length}. That's everything from get_started.`;
+				return `${note}\n\n---\n\n${parts[part - 1]}`;
 			}),
 	);
 
@@ -421,16 +462,7 @@ export function createServer(env: Env): McpServer {
 		},
 		({ names, part = 1, version }) =>
 			run(async () => {
-				// Every part reads the notes as they were for the first, so an edit in between can't
-				// repeat or skip a section.
-				const repo = new Repo(env);
-				const commit = version ?? (await repo.headSha());
-				const tree = await repo.tree(commit).catch((e) => {
-					if (version && e instanceof GitHubError && (e.status === 404 || e.status === 422)) {
-						throw new UserError(`There's no version "${version}". Call get_context without part and version to start again.`);
-					}
-					throw e;
-				});
+				const { repo, commit, tree } = await notesAt("get_context", version);
 				const [schema, guides] = await Promise.all([loadSchema(repo, tree), loadGuides(repo, tree)]);
 				const items = await Promise.all(
 					names.map(async (raw) => {
@@ -469,7 +501,11 @@ export function createServer(env: Env): McpServer {
 		{
 			title: "Search notes",
 			description:
-				`Search ${names.owner}'s knowledge base by keywords and by meaning at the same time. Check here before answering from Claude's memory when a question is about ${names.owner}'s work, life, projects, or people. Works for exact terms (a company name) and for ideas phrased differently from the note. Returns the best matching notes with the matching passage. Archived notes are never included. Without a folder, search works out whether the question is about work or life and leaves the other side out, naming only its strongest matches by title. Set folder to work or life to choose the side yourself.`,
+				`Search ${names.owner}'s knowledge base by keywords and by meaning at the same time. Check here before answering from Claude's memory when a question is about ${names.owner}'s work, life, projects, or people. Works for exact terms (a company name) and for ideas phrased differently from the note. Returns the best matching notes with the matching passage. Archived notes are never included. ${
+					keepsSidesApart(env)
+						? "Without a folder, search works out whether the question is about work or life and leaves the other side out, naming only its strongest matches by title. Set folder to work or life to choose the side yourself."
+						: "Set folder to search only part of the notes."
+				}`,
 			inputSchema: z.object({
 				query: z.string().min(1).describe("What to look for, in natural language or keywords."),
 				folder: z
@@ -530,6 +566,36 @@ export function createServer(env: Env): McpServer {
 				const warning = args.archived ? `These are archived notes. ${ARCHIVE_NOTICE}\n` : "";
 				return `${warning}${rows.length} note(s):\n${rows.map(formatRow).join("\n")}`;
 			}),
+	);
+
+	// ---------- list_waiting ----------
+	server.registerTool(
+		"list_waiting",
+		{
+			title: "List what's waiting",
+			description: [
+				`List every open follow-up in people notes: what someone owes ${names.owner} (them) and what ${names.owner} owes someone (me), with when to follow up, overdue first.`,
+				`Use it for a daily brief or when ${names.owner} asks who owes a reply, what's due, or who's waiting on ${names.owner}.`,
+				'Each item lives in the person note\'s waiting field as one line, "YYYY-MM-DD them: what" or "YYYY-MM-DD me: what", where the date is when to follow up.',
+				"Add, change, or remove an item with edit_note fields on that note (the whole list goes in, like { waiting: [...] }), and remove it once it's done.",
+				`People on ${names.owner}'s personal side are marked personal. Pass side work when the task is about work, so personal follow-ups only come up on purpose.`,
+			].join(" "),
+			inputSchema: z.object({
+				until: z
+					.string()
+					.regex(/^\d{4}-\d{2}-\d{2}$/)
+					.optional()
+					.describe("Only items due on or before this date, YYYY-MM-DD, like today's date for what's due now. Leave out for everything."),
+				who: z.enum(["me", "them"]).optional().describe(`them: what others owe ${names.owner}. me: what ${names.owner} owes others. Leave out for both.`),
+				side: z
+					.enum(["work", "life"])
+					.optional()
+					.describe("work or life: only people on that side, and people on both. Leave out for everyone, as a daily brief does."),
+			}),
+			annotations: readOnly,
+		},
+		({ until, who, side }) =>
+			run(async () => formatWaiting(collectWaiting(await waitingRows(env, side)), { today: today(env.TIMEZONE), until, who, side })),
 	);
 
 	// ---------- read_note ----------
@@ -1072,7 +1138,8 @@ export function createServer(env: Env): McpServer {
 				"It goes in the files/ folder beside the note, and a link to it is added to the note (under section if given, else at the end) in the same change.",
 				"The note must exist: search for it first, or create it. For a loose capture, create an inbox note first.",
 				"With source_url, the file is fetched from the web and saved straight away.",
-				"Without it, you get a short-lived upload link and instructions for sending the file to it.",
+				"With from_branch, the file is taken from an upload branch in the notes repo: a Claude Code session that can push to the notes repo but can't reach the upload link (like a cloud session) pushes the file alone to that branch, then calls save_file with it. Call save_file without it first to get the commands.",
+				"Without either, you get a short-lived upload link and instructions for sending the file to it.",
 				`To save several files to one note (up to ${MAX_FILES_PER_SET}), like screenshots for a design direction, pass files instead of file_name and caption: you get one link and one command that sends them all, and they're saved as one change that undo_change reverses.`,
 				"Never paste a file's contents into a note or a tool call.",
 			].join(" "),
@@ -1085,6 +1152,10 @@ export function createServer(env: Env): McpServer {
 					.optional()
 					.describe("Heading in the note to put the link under, like Photos. Leave out to add it at the end. With files, it's used for any file that doesn't give its own."),
 				source_url: z.string().url().optional().describe("For one file: a web address to fetch it from, instead of uploading it."),
+				from_branch: z
+					.string()
+					.optional()
+					.describe("For one file: the upload branch (upload/<name>) you pushed the file to, alone, in the notes repo. It's saved to main with its link and the branch is deleted."),
 				files: z
 					.array(
 						z.object({
@@ -1098,7 +1169,7 @@ export function createServer(env: Env): McpServer {
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		},
-		({ note, file_name, caption, section, source_url, files }) =>
+		({ note, file_name, caption, section, source_url, from_branch, files }) =>
 			run(async () => {
 				const { repo, tree, schema } = await context();
 				const notePath = cleanPath(note);
@@ -1111,7 +1182,8 @@ export function createServer(env: Env): McpServer {
 				const allowHost = `${names.owner}'s claude.ai settings can allow the sandbox to reach ${names.kb}: Settings → Capabilities → code execution, add ${new URL(env.PUBLIC_URL).host} to the allowed domains. Mention it once if the upload was blocked.`;
 
 				if (files) {
-					if (file_name || caption || source_url) throw new UserError("Pass either files, or file_name and caption for one file, not both. source_url only works for one file.");
+					if (file_name || caption || source_url || from_branch)
+						throw new UserError("Pass either files, or file_name and caption for one file, not both. source_url and from_branch only work for one file.");
 					const set = {
 						note: notePath,
 						files: files.map((f) => ({ path: filePathFor(notePath, f.file_name), caption: f.caption, section: f.section ?? section })),
@@ -1139,6 +1211,14 @@ export function createServer(env: Env): McpServer {
 				const target = { note: notePath, path: filePathFor(notePath, file_name), caption, section };
 				checkTarget(target, tree, schema);
 
+				if (source_url && from_branch) throw new UserError("Pass source_url or from_branch, not both.");
+
+				if (from_branch) {
+					const saved = await saveFromBranch(env, schema, target, from_branch);
+					refreshIndex();
+					return saved.message;
+				}
+
 				if (source_url) {
 					if (!source_url.startsWith("https://")) throw new UserError("source_url must start with https://.");
 					const res = await fetch(source_url, { headers: { "user-agent": `${names.kb} (knowledge base file saver)` } });
@@ -1151,6 +1231,7 @@ export function createServer(env: Env): McpServer {
 				}
 
 				const { url, expires } = await uploadLink(env, { ...target, title: await title() });
+				const branch = uploadBranchFor(fileNameOf(target.path));
 				return [
 					`Ready for the file. It will be saved at ${target.path} and linked from ${notePath}.`,
 					"",
@@ -1161,6 +1242,10 @@ export function createServer(env: Env): McpServer {
 					...blocked,
 					url,
 					allowHost,
+					"",
+					`In a Claude Code session that can push to the notes repo (${env.KB_REPO}) but can't reach the link, like a cloud session, don't push the file to main and don't commit it with your checkout. Put it alone on an upload branch, which leaves your checkout as it is. Run these inside your clone of the notes repo, so origin is the notes repo, and check with git remote get-url origin first:`,
+					uploadBranchCommands(branch, fileNameOf(target.path)),
+					`Then call save_file again with the same note, file_name, caption, and section, plus from_branch: "${branch}". It saves the file and its link as one change and deletes the branch.`,
 					"",
 					`The link is for this one file and expires at ${until(expires)} (${env.TIMEZONE}). On ${names.owner}'s Mac (Claude Code), send it with the curl command above too: the Mac's copy of the notes can be up to 2 minutes behind a change made through ${names.kb}, so a local edit could clash with it. Copy the file into kb/${target.path} and link it yourself only when you're editing this note on disk and haven't changed it through ${names.kb} in this conversation.`,
 				].join("\n");
